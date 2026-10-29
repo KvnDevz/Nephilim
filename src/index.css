@@ -1,0 +1,155 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    color-scheme: dark;
+
+    /* Deep Midnight Obsidian / Cool Dark Slate Hierarchy (Antigravity black-blue tone) */
+    --bg-well: #0a0c10;
+    --bg-recessed: #12151e;
+    --bg-dock: #0d1017;
+    --bg-canvas: #0f1219;
+    --bg-surface-subtle: #161a24;
+    --bg-surface-elevated: #1c212e;
+    --bg-surface-active: #222938;
+    --bg-selection-strong: #293144;
+
+    /* Structural Seams */
+    --border-structural: #13161f;
+    --border-subtle: #181c26;
+
+    /* One Dark Pro Foreground Hierarchy */
+    --fg-bright: #d7dae0;
+    --fg-primary: #abb2bf;
+    --fg-secondary: #7f848e;
+    --fg-muted: #5c6370;
+
+    /* One Dark Pro Semantic Accents */
+    --accent-blue: #61afef;
+    --accent-cyan: #56b6c2;
+    --accent-green: #98c379;
+    --accent-yellow: #e5c07b;
+    --accent-orange: #d19a66;
+    --accent-red: #e06c75;
+    --accent-purple: #c678dd;
+
+    /* Borderless Tonal Wash Fills */
+    --tint-blue: rgba(97, 175, 239, 0.14);
+    --tint-cyan: rgba(86, 182, 194, 0.14);
+    --tint-green: rgba(152, 195, 121, 0.14);
+    --tint-yellow: rgba(229, 192, 123, 0.14);
+    --tint-orange: rgba(209, 154, 102, 0.14);
+    --tint-red: rgba(224, 108, 117, 0.14);
+    --tint-purple: rgba(198, 120, 221, 0.14);
+
+    /* Typography */
+    --font-sans: "Segoe UI Variable Text", "Inter", "Segoe UI", -apple-system, BlinkMacSystemFont,
+      system-ui, sans-serif;
+    --font-mono: "JetBrains Mono", "Cascadia Mono", "Cascadia Code", Consolas, monospace;
+  }
+
+  * {
+    box-sizing: border-box;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+    width: 100%;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    background-color: var(--bg-canvas);
+    color: var(--fg-primary);
+    font-family: var(--font-sans);
+    font-size: 13px;
+    line-height: 1.4;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+  }
+
+  ::selection {
+    background: rgba(97, 175, 239, 0.25);
+    color: var(--fg-bright);
+  }
+}
+
+/* Tabular monospace utility for zero-jitter live telemetry */
+.num {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum" 1, "zero" 1;
+}
+
+/* Tauri frameless window drag regions */
+.drag-region {
+  -webkit-app-region: drag;
+  app-region: drag;
+}
+
+.no-drag {
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
+}
+
+/* Custom One Dark Pro Scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #222938;
+  border-radius: 3px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #293144;
+}
+
+/* Tactile Borderless Range Slider (Zero Neon Glow, Zero Scale Twitch) */
+input[type="range"].odp-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 6px;
+  border-radius: 3px;
+  background: linear-gradient(
+    to right,
+    var(--track-fill, var(--accent-blue)) 0%,
+    var(--track-fill, var(--accent-blue)) var(--track-pct, 100%),
+    var(--bg-well) var(--track-pct, 100%),
+    var(--bg-well) 100%
+  );
+  outline: none;
+  cursor: ew-resize;
+}
+
+input[type="range"].odp-slider:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
+
+input[type="range"].odp-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 12px;
+  height: 12px;
+  border-radius: 9999px;
+  background: #abb2bf;
+  border: none;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.55);
+  transition: background-color 100ms ease;
+}
+
+input[type="range"].odp-slider:hover:not(:disabled)::-webkit-slider-thumb,
+input[type="range"].odp-slider:active:not(:disabled)::-webkit-slider-thumb {
+  background: var(--fg-bright);
+}
