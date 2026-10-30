@@ -193,7 +193,7 @@ export function App() {
           >
             Lock New: {engine.status?.lock_new ? "ARMED" : "OFF"}
           </span>
-          <span>AirCut v1.0</span>
+          <span>Nephilim v1.0</span>
         </div>
       </footer>
 

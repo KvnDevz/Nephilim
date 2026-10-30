@@ -301,7 +301,7 @@ async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> 
       case "get_history":
         return previewHistory as unknown as T;
       case "data_directory":
-        return "C:\\Users\\ocako\\AppData\\Local\\AirCut" as unknown as T;
+        return "C:\\Users\\ocako\\AppData\\Local\\Nephilim" as unknown as T;
       default:
         return undefined as unknown as T;
     }

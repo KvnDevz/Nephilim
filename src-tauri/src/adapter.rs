@@ -245,7 +245,7 @@ pub fn resolve_mac_via_ping(ip: &str) -> Option<Mac> {
     arp_lookup(ip)
 }
 
-/// Pins `ip -> mac` as a static ARP entry, as AirCut's Defender does.
+/// Pins `ip -> mac` as a static ARP entry, as Nephilim's Defender does.
 pub fn set_static_neighbor(ip: &str, mac: &str) -> Result<(), String> {
     let out = Command::new("arp")
         .args(["-s", ip, mac])

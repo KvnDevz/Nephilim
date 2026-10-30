@@ -1,4 +1,4 @@
-# AirCut
+# Nephilim
 
 ## What it is
 
@@ -8,14 +8,14 @@ percentage, cut it off entirely, or add latency on demand. Built on the same
 layer-2 mechanics as the classic LAN control tools — ARP cache manipulation plus
 raw packet capture and injection through Npcap.
 
-AirCut is a ground-up implementation. No code, assets, or strings are taken from
+Nephilim is a ground-up implementation. No code, assets, or strings are taken from
 any commercial product; the behavior is reproduced from a documented protocol
 analysis (`docs/ANALYSIS.md`).
 
 ## Who uses it
 
 A home or small-office network owner who is technically comfortable but not a
-network engineer. They open AirCut when the Wi-Fi feels slow, when a roommate is
+network engineer. They open Nephilim when the Wi-Fi feels slow, when a roommate is
 saturating the uplink, or when they want to test how an app behaves on a bad
 connection. They are at a desk, on a laptop, usually in the evening, usually in a
 dark room. They want the device list to be right, the control to act
@@ -36,7 +36,7 @@ they close it.
 - **Honesty about state.** The UI never claims a device is cut when the engine
   could not reach it. Errors surface in the interface, naming the problem and
   the recovery.
-- **Only the local subnet.** AirCut refuses to target the gateway or itself.
+- **Only the local subnet.** Nephilim refuses to target the gateway or itself.
 - **Administrator.** Raw capture and ARP writes require elevation; the app is
   manifest-elevated and says so plainly when a driver is missing.
 

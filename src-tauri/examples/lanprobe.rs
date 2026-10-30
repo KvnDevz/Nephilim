@@ -9,9 +9,9 @@ use std::io::Write;
 use std::net::Ipv4Addr;
 use std::time::{Duration, Instant};
 
-use aircut_lib::adapter;
-use aircut_lib::net;
-use aircut_lib::pcap;
+use nephilim_lib::adapter;
+use nephilim_lib::net;
+use nephilim_lib::pcap;
 
 /// Every line goes to stdout and to a file, so the elevated process (whose
 /// console is detached) still leaves a readable report behind.
@@ -176,7 +176,7 @@ fn run(out: &mut Out) {
     rows.sort_by_key(|(_, ip)| u32::from(*ip));
     for (mac, ip) in &rows {
         let key = net::oui_key(&net::parse_mac(mac).unwrap());
-        let vendor = aircut_lib::oui::vendor_for_oui(&key).unwrap_or("<no OUI match>");
+        let vendor = nephilim_lib::oui::vendor_for_oui(&key).unwrap_or("<no OUI match>");
         out.line(&format!("  {:<15} {}  {}", ip, mac, vendor));
     }
 
@@ -220,11 +220,11 @@ fn run(out: &mut Out) {
 
     // Reverse DNS through the router's own resolver.
     out.line("\n== reverse DNS (PTR) ==");
-    let servers = aircut_lib::resolver::system_servers(gw_ip);
+    let servers = nephilim_lib::resolver::system_servers(gw_ip);
     out.line(&format!("  servers: {servers:?}"));
     let ips: Vec<Ipv4Addr> = rows.iter().map(|(_, ip)| *ip).collect();
     let started = Instant::now();
-    let names = aircut_lib::resolver::resolve_many(&ips, &servers);
+    let names = nephilim_lib::resolver::resolve_many(&ips, &servers);
     out.line(&format!(
         "  resolved {}/{} in {} ms",
         names.len(),
@@ -236,9 +236,9 @@ fn run(out: &mut Out) {
     for (mac, ip) in &rows {
         let parsed = net::parse_mac(mac).unwrap();
         let name = names.get(ip).cloned().unwrap_or_default();
-        let vendor = aircut_lib::oui::vendor_for(&parsed, &name)
+        let vendor = nephilim_lib::oui::vendor_for(&parsed, &name)
             .unwrap_or_else(|| "<unknown>".into());
-        let kind = if vendor == "<unknown>" { "device" } else { aircut_lib::oui::device_kind(&vendor) };
+        let kind = if vendor == "<unknown>" { "device" } else { nephilim_lib::oui::device_kind(&vendor) };
         out.line(&format!(
             "  {:<15} {}  name='{}'  vendor='{}'  kind={}  randomMac={}",
             ip,
@@ -246,7 +246,7 @@ fn run(out: &mut Out) {
             name,
             vendor,
             kind,
-            aircut_lib::oui::is_local_mac(&parsed)
+            nephilim_lib::oui::is_local_mac(&parsed)
         ));
     }
 }

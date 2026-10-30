@@ -1,6 +1,6 @@
 //! Minimal, dependency-free bindings for the Npcap/WinPcap runtime (`wpcap.dll`).
 //!
-//! The DLL is resolved at runtime rather than link time so AirCut builds and runs
+//! The DLL is resolved at runtime rather than link time so Nephilim builds and runs
 //! without the Npcap SDK installed -- only the driver the user already has.
 
 use libloading::Library;
@@ -103,7 +103,7 @@ impl PcapApi {
             }
         }
         Err(format!(
-            "Npcap/WinPcap was not found ({last_err}). Install Npcap from https://npcap.com and relaunch AirCut."
+            "Npcap/WinPcap was not found ({last_err}). Install Npcap from https://npcap.com and relaunch Nephilim."
         ))
     }
 
@@ -205,7 +205,7 @@ impl PcapApi {
         if handle.is_null() {
             let msg = unsafe { CStr::from_ptr(errbuf.as_ptr()) }.to_string_lossy().into_owned();
             return Err(format!(
-                "pcap_open_live({device}) failed: {msg}. AirCut needs Administrator and an active adapter."
+                "pcap_open_live({device}) failed: {msg}. Nephilim needs Administrator and an active adapter."
             ));
         }
 

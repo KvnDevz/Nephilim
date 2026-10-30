@@ -2,8 +2,8 @@ fn main() {
     // Require elevation: raw packet capture/injection and ARP table writes need admin.
     let manifest = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
-  <assemblyIdentity version="1.0.0.0" processorArchitecture="*" name="aircut.app" type="win32"/>
-  <description>AirCut</description>
+  <assemblyIdentity version="1.0.0.0" processorArchitecture="*" name="nephilim.app" type="win32"/>
+  <description>Nephilim</description>
   <dependency>
     <dependentAssembly>
       <assemblyIdentity type="win32" name="Microsoft.Windows.Common-Controls"

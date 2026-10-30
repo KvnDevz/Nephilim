@@ -1,4 +1,4 @@
-# Design System — AirCut (VSCode One Dark Pro Edition)
+# Design System — Nephilim (VSCode One Dark Pro Edition)
 
 ## Aesthetic Direction
 - **Domain**: Desktop network control & packet-shaping utility (Windows, Tauri v2)

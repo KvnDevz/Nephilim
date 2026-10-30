@@ -1,4 +1,4 @@
-//! Persistent state on disk for AirCut host metadata and historical telemetry.
+//! Persistent state on disk for Nephilim host metadata and historical telemetry.
 //!
 //! `hostnames.json`  MAC -> last known resolved hostname cache
 //! `history.jsonl`   append-only scan/action event log
@@ -16,7 +16,7 @@ static DIR: Lazy<PathBuf> = Lazy::new(|| {
     let base = std::env::var("APPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(|_| PathBuf::from("."));
-    let dir = base.join("AirCut");
+    let dir = base.join("Nephilim");
     let _ = fs::create_dir_all(&dir);
     dir
 });

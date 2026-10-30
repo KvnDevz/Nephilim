@@ -1,8 +1,8 @@
-# AirCut
+# Nephilim
 
 > Deterministic LAN Traffic Shaper & ARP Governance Desktop Engine
 
-AirCut is a high-performance desktop application for Layer-2 network traffic analysis, bandwidth shaping, and ARP spoofing defense. Built with a modern **Rust 2021** native engine and a **Tauri v2 + React 19** interface.
+Nephilim is a high-performance desktop application for Layer-2 network traffic analysis, bandwidth shaping, and ARP spoofing defense. Built with a modern **Rust 2021** native engine and a **Tauri v2 + React 19** interface.
 
 ---
 
@@ -26,7 +26,7 @@ AirCut is a high-performance desktop application for Layer-2 network traffic ana
 └───────────────────────────┬────────────────────────────┘
                             │ IPC Commands & Events
 ┌───────────────────────────▼────────────────────────────┐
-│                   AirCut Rust Engine                   │
+│                   Nephilim Rust Engine                 │
 │  ┌─────────────────┐  ┌──────────────────────────────┐ │
 │  │ ARP Subnet Scan │  │ Token-Bucket Shaper Engine   │ │
 │  └─────────────────┘  └──────────────────────────────┘ │

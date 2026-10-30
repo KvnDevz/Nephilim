@@ -319,7 +319,7 @@ pub fn arp_poison(attacker_mac: Mac, claimed_ip: Ipv4Addr, victim_mac: Mac, vict
     )
 }
 
-/// Gratuitous restoration: re-asserts the real binding after AirCut stops.
+/// Gratuitous restoration: re-asserts the real binding after Nephilim stops.
 pub fn arp_restore(real_mac: Mac, real_ip: Ipv4Addr, victim_mac: Mac, victim_ip: Ipv4Addr) -> Vec<u8> {
     build_arp(
         victim_mac,
@@ -335,7 +335,7 @@ pub fn arp_restore(real_mac: Mac, real_ip: Ipv4Addr, victim_mac: Mac, victim_ip:
 }
 
 /// Rewrites the Ethernet header so a captured frame leaves toward the true
-/// next hop, with AirCut as the L2 source (the user-space NAT hop).
+/// next hop, with Nephilim as the L2 source (the user-space NAT hop).
 pub fn rewrite_eth(frame: &mut [u8], new_dst: Mac, new_src: Mac) {
     if frame.len() < 12 {
         return;

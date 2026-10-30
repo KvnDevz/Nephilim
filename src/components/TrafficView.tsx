@@ -136,7 +136,7 @@ export function TrafficView({
                 Active shaping & cut rules
               </h2>
               <p className="mt-0.5 text-[11.5px] text-[#7f848e]">
-                Hosts currently intercepted by the AirCut packet shaper.
+                Hosts currently intercepted by the Nephilim packet shaper.
               </p>
             </div>
             <span className="num rounded-[3px] bg-[#12151e] px-2 py-0.5 text-[11px] text-[#7f848e]">

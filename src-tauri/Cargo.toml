@@ -1,13 +1,13 @@
 [package]
-name = "aircut"
+name = "nephilim"
 version = "1.0.0"
-description = "AirCut - LAN traffic control suite"
-authors = ["AirCut"]
+description = "Nephilim - LAN traffic control suite"
+authors = ["Nephilim"]
 edition = "2021"
 rust-version = "1.77"
 
 [lib]
-name = "aircut_lib"
+name = "nephilim_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]

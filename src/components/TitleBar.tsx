@@ -47,7 +47,7 @@ export function TitleBar({
         <div className="flex items-center gap-2 pr-1">
           <BrandMark />
           <span className="text-[13px] font-semibold tracking-[-0.01em] text-[#d7dae0]">
-            AirCut
+            Nephilim
           </span>
           <span
             className="h-[6px] w-[6px] rounded-full"

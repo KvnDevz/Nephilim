@@ -134,7 +134,7 @@ export function SettingsView({
         {/* Local Persistence Group */}
         <SectionGroup
           title="Local Storage"
-          subtitle="Directory where AirCut stores resolved DHCP/mDNS hostnames and the audit log."
+          subtitle="Directory where Nephilim stores resolved DHCP/mDNS hostnames and the audit log."
         >
           <div className="p-4">
             <div className="flex items-center gap-2.5 rounded-[4px] bg-[#12151e] px-3 py-2">
