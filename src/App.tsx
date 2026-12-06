@@ -1,30 +1,74 @@
-import { useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { useEngine } from "./hooks/useEngine";
 import { TitleBar } from "./components/TitleBar";
-import { Sidebar, type View } from "./components/Sidebar";
-import { DeviceTable } from "./components/DeviceTable";
-import { Inspector } from "./components/Inspector";
+import { Sidebar } from "./components/Sidebar";
+import { DeviceList, DeviceSearchBar } from "./components/DeviceList";
+import { DeviceDetail } from "./components/DeviceDetail";
+import { ActionBar } from "./components/ActionBar";
+import { ActionMenu } from "./components/ActionMenu";
 import { TrafficView } from "./components/TrafficView";
 import { HistoryView } from "./components/HistoryView";
 import { SettingsView } from "./components/SettingsView";
 import { Toasts } from "./components/Toasts";
 import { api } from "./lib/ipc";
+import {
+  filterHosts,
+  groupHosts,
+  isHostCut,
+  isHostLagged,
+  isHostProtected,
+  resolveSelection,
+  type FilterKey,
+} from "./lib/devices";
+import type { AppView } from "./lib/shortcuts";
 
 export function App() {
   const engine = useEngine();
-  const [view, setView] = useState<View>("devices");
+  const [view, setView] = useState<AppView>("devices");
   const [selectedMac, setSelectedMac] = useState<string | null>(null);
+  const [deviceQuery, setDeviceQuery] = useState("");
+  const [deviceFilter, setDeviceFilter] = useState<FilterKey>("all");
+  const [railCollapsed, setRailCollapsed] = useState(false);
+  const [actionsOpen, setActionsOpen] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
 
   const attached = engine.status?.running ?? false;
+
+  const visibleDevices = useMemo(
+    () => filterHosts(engine.devices, deviceQuery, deviceFilter),
+    [engine.devices, deviceQuery, deviceFilter],
+  );
+  const grouped = useMemo(() => groupHosts(visibleDevices), [visibleDevices]);
+  const effectiveSelectedMac = resolveSelection(
+    grouped.ordered,
+    selectedMac,
+    attached,
+  );
   const selectedHost =
-    engine.devices.find((d) => d.mac === selectedMac) ?? null;
+    grouped.ordered.find((d) => d.mac === effectiveSelectedMac) ?? null;
+
+  const counts: Record<FilterKey, number> = useMemo(
+    () => ({
+      all: engine.devices.length,
+      online: engine.devices.filter((d) => d.online).length,
+      shaped: engine.devices.filter((d) => d.cut || d.speed < 100).length,
+      cut: engine.devices.filter((d) => d.cut || d.speed === 0).length,
+      lag: engine.devices.filter((d) => d.lag_in > 0 || d.lag_out > 0).length,
+    }),
+    [engine.devices],
+  );
 
   const flash = (msg: string) => {
     setNotice(msg);
     window.setTimeout(() => {
       setNotice((cur) => (cur === msg ? null : cur));
-    }, 2400);
+    }, 2200);
+  };
+
+  const handleCopy = (label: string, text: string) => {
+    void navigator.clipboard?.writeText(text);
+    flash(`Copied ${label}`);
   };
 
   const handleToggleAttach = () => {
@@ -40,14 +84,18 @@ export function App() {
   const handlePingGateway = async () => {
     try {
       await api.pingGateway();
-      flash("Gateway responded to probe");
+      flash("Gateway responded");
     } catch (e) {
       flash(e instanceof Error ? e.message : "Gateway probe failed");
     }
   };
 
+  const controlledCount = engine.status?.target_count ?? 0;
+  const controllableSelected =
+    attached && selectedHost !== null && !isHostProtected(selectedHost);
+
   return (
-    <div className="flex h-screen w-screen flex-col overflow-hidden bg-[#0f1219] text-[#abb2bf]">
+    <div className="flex h-screen w-screen flex-col overflow-hidden bg-[var(--bg-canvas)] text-[var(--fg-primary)]">
       <TitleBar
         status={engine.status}
         adapters={engine.adapters}
@@ -57,11 +105,7 @@ export function App() {
         onToggleAttach={handleToggleAttach}
         onRescan={() => {
           void engine.rescan();
-          flash("Scanning subnet & resolving DHCP names...");
-        }}
-        onResetAll={() => {
-          void engine.resetAll();
-          flash("Restored all devices to full speed");
+          flash("Rescanning subnet...");
         }}
       />
 
@@ -71,55 +115,87 @@ export function App() {
           onView={setView}
           status={engine.status}
           attached={attached}
+          collapsed={railCollapsed}
+          onToggleCollapse={() => setRailCollapsed((c) => !c)}
           onLockNew={(v) => void engine.setLockNew(v)}
           onDefend={(v) => void engine.setDefend(v)}
         />
 
-        <main className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden bg-[#0f1219]">
+        <main className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[var(--bg-canvas)]">
           {view === "devices" && (
             <>
-              <DeviceTable
-                devices={engine.devices}
-                selected={selectedMac}
-                onSelect={(mac) =>
-                  setSelectedMac((cur) => (cur === mac ? null : mac))
-                }
-                onSpeed={(mac, speed) => void engine.setSpeed(mac, speed)}
-                onCut={(mac) => void engine.setSpeed(mac, 0)}
-                onRestore={(mac) => void engine.setSpeed(mac, 100)}
-                onLag={(mac, li, lo) => void engine.setLag(mac, li, lo)}
-                onResetDevice={(mac) => {
-                  void engine.resetDevice(mac);
-                  flash("Device rules cleared");
-                }}
-                onPingGateway={() => void handlePingGateway()}
-                attached={attached}
-                loading={engine.loading}
-                busy={engine.busy}
+              <DeviceSearchBar
+                query={deviceQuery}
+                onQuery={setDeviceQuery}
+                filter={deviceFilter}
+                onFilter={setDeviceFilter}
+                counts={counts}
+                searchInputRef={searchInputRef}
               />
 
-              <Inspector
-                host={selectedHost}
-                onClose={() => setSelectedMac(null)}
-                onSpeed={(s) => {
-                  if (selectedHost) void engine.setSpeed(selectedHost.mac, s);
+              <div className="flex min-h-0 flex-1 gap-0 overflow-hidden">
+                <DeviceList
+                  devices={engine.devices}
+                  grouped={grouped}
+                  selectedMac={effectiveSelectedMac}
+                  onSelect={(mac) => setSelectedMac(mac)}
+                  attached={attached}
+                  loading={engine.loading}
+                  busy={engine.busy}
+                  hasAdapter={engine.adapters.length > 0}
+                  onAttach={handleToggleAttach}
+                  onClearFilter={() => {
+                    setDeviceQuery("");
+                    setDeviceFilter("all");
+                  }}
+                />
+
+                <DeviceDetail
+                  host={selectedHost}
+                  attached={attached}
+                  busy={engine.busy}
+                  onSpeed={(s) => {
+                    if (selectedHost) void engine.setSpeed(selectedHost.mac, s);
+                  }}
+                  onLag={(li, lo) => {
+                    if (selectedHost) void engine.setLag(selectedHost.mac, li, lo);
+                  }}
+                  onCopy={handleCopy}
+                />
+              </div>
+
+              <ActionBar
+                statusDot={attached ? "live" : "warn"}
+                statusText={
+                  !attached
+                    ? "Standby"
+                    : controlledCount > 0
+                      ? `${controlledCount} active`
+                      : `${counts.online} online`
+                }
+                showRestoreAll={attached && controlledCount > 0}
+                onRestoreAll={() => {
+                  void engine.resetAll();
+                  flash("Restored all devices");
                 }}
-                onCut={() => {
-                  if (selectedHost) void engine.setSpeed(selectedHost.mac, 0);
-                }}
-                onRestore={() => {
-                  if (selectedHost) void engine.setSpeed(selectedHost.mac, 100);
-                }}
-                onLag={(li, lo) => {
-                  if (selectedHost) void engine.setLag(selectedHost.mac, li, lo);
-                }}
-                onReset={() => {
-                  if (selectedHost) {
-                    void engine.resetDevice(selectedHost.mac);
-                    flash("Device rules cleared");
-                  }
-                }}
-                busy={engine.busy}
+                primaryAction={
+                  controllableSelected && selectedHost
+                    ? isHostCut(selectedHost)
+                      ? {
+                          label: "Restore",
+                          keys: ["↵"],
+                          tone: "live",
+                          onClick: () => void engine.setSpeed(selectedHost.mac, 100),
+                        }
+                      : {
+                          label: "Cut",
+                          keys: ["↵"],
+                          tone: "danger",
+                          onClick: () => void engine.setSpeed(selectedHost.mac, 0),
+                        }
+                    : null
+                }
+                onOpenActions={() => setActionsOpen((o) => !o)}
               />
             </>
           )}
@@ -139,63 +215,59 @@ export function App() {
               status={engine.status}
               onLockNew={(v) => void engine.setLockNew(v)}
               onDefend={(v) => void engine.setDefend(v)}
-              onPing={() => flash("Gateway responded to probe")}
+              onPing={() => flash("Gateway responded")}
               busy={engine.busy}
             />
           )}
         </main>
       </div>
 
-      {/* VSCode One Dark Pro Status Footer */}
-      <footer
-        className="flex h-[24px] shrink-0 items-center justify-between bg-[#0d1017] px-3 text-[11.5px] text-[#7f848e]"
-        style={{ borderTop: "1px solid var(--border-structural)" }}
-      >
-        <div className="flex items-center gap-4">
-          <span className="flex items-center gap-1.5">
-            <span
-              className="h-[6px] w-[6px] rounded-full"
-              style={{
-                backgroundColor: attached
-                  ? "var(--accent-green)"
-                  : "var(--accent-yellow)",
-              }}
-            />
-            <span className="text-[#abb2bf]">
-              {attached ? "NPF Packet Engine Active" : "Engine Standby"}
-            </span>
-          </span>
-
-          {engine.status?.adapter && (
-            <span className="num hidden sm:inline">
-              {engine.status.adapter.ip}/{engine.status.adapter.prefix} · GW{" "}
-              {engine.status.gateway_ip || engine.status.adapter.gateway}
-            </span>
-          )}
-        </div>
-
-        <div className="num flex items-center gap-4">
-          <span
-            style={{
-              color: engine.status?.defend
-                ? "var(--accent-green)"
-                : "var(--fg-muted)",
-            }}
-          >
-            Defender: {engine.status?.defend ? "ON" : "OFF"}
-          </span>
-          <span
-            style={{
-              color: engine.status?.lock_new
-                ? "var(--accent-yellow)"
-                : "var(--fg-muted)",
-            }}
-          >
-            Lock New: {engine.status?.lock_new ? "ARMED" : "OFF"}
-          </span>
-          <span>Nephilim v1.0</span>
-        </div>
-      </footer>
+      <ActionMenu
+        open={actionsOpen}
+        onClose={() => setActionsOpen(false)}
+        view={view}
+        attached={attached}
+        status={engine.status}
+        selectedHost={selectedHost}
+        onCut={() => {
+          if (selectedHost) void engine.setSpeed(selectedHost.mac, 0);
+        }}
+        onRestore={() => {
+          if (selectedHost) void engine.setSpeed(selectedHost.mac, 100);
+        }}
+        onSpeed={(s) => {
+          if (selectedHost) void engine.setSpeed(selectedHost.mac, s);
+        }}
+        onToggleLag={() => {
+          if (!selectedHost) return;
+          const next = isHostLagged(selectedHost) ? 0 : 150;
+          void engine.setLag(selectedHost.mac, next, next);
+        }}
+        onResetDevice={() => {
+          if (selectedHost) {
+            void engine.resetDevice(selectedHost.mac);
+            flash("Rules reset");
+          }
+        }}
+        onCopyIp={() => {
+          if (selectedHost) handleCopy("IP", selectedHost.ip);
+        }}
+        onCopyMac={() => {
+          if (selectedHost) handleCopy("MAC", selectedHost.mac);
+        }}
+        onRescan={() => {
+          void engine.rescan();
+          flash("Rescanning subnet...");
+        }}
+        onResetAll={() => {
+          void engine.resetAll();
+          flash("Restored all devices");
+        }}
+        onPingGateway={() => void handlePingGateway()}
+        onDefend={(v) => void engine.setDefend(v)}
+        onLockNew={(v) => void engine.setLockNew(v)}
+        onView={setView}
+      />
 
       <Toasts
         error={engine.error}
