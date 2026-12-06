@@ -258,7 +258,9 @@ export function HistoryView({
       <ActionBar
         statusDot="muted"
         statusText={
-          loading ? "Loading..." : `${visible.length} events`
+          loading
+            ? "Loading..."
+            : `${visible.length} ${visible.length === 1 ? "event" : "events"}`
         }
         primaryAction={{
           label: "Refresh",

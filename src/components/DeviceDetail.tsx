@@ -386,6 +386,7 @@ function LagField({
           step={25}
           value={value}
           disabled={disabled}
+          aria-label={`${label} lag in milliseconds`}
           onChange={(e) => onChange(clampLag(Number(e.target.value)))}
           onBlur={() => onCommit(clampLag(value))}
           onKeyDown={(e) => {

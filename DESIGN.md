@@ -1,46 +1,49 @@
-# Design System — Nephilim (VSCode One Dark Pro Edition)
+# Design System — Nephilim (Raycast Obsidian Edition)
 
 ## Aesthetic Direction
-- **Domain**: Desktop network control & packet-shaping utility (Windows, Tauri v2)
-- **Mode**: Operate — dense, scannable, tactile, low-glare desktop workspace
-- **Theme Polarity**: Intentional Dark Mode — **VSCode One Dark Pro** calibrated luminance hierarchy
-- **Borderless Craft Principle**: Zero unnecessary 1px outlines around rows, buttons, badges, inputs, or cards. Regions and interactive controls are separated by One Dark Pro surface luminance steps (`#181a1f` → `#1e2227` → `#21252b` → `#282c34` → `#2c313a` → `#323842` → `#353b45` → `#3e4451`) and anchored by crisp `2px` inset left accent bars (`inset 2px 0 0 #61afef`).
+- **Domain:** Windows LAN traffic shaper & ARP governance desktop utility (Tauri v2 + React 19)
+- **Mode:** Operate — calm, low-text, keyboard-first desktop instrument inspired by Raycast macOS
+- **Theme Polarity:** Intentional Dark Mode — neutral obsidian/graphite luminance layers with zero blue-navy tint
+- **Structural Craft:** Flush zero-gap panes (`gap: 0`) separated by crisp `1px` specular hairlines (`rgba(255, 255, 255, 0.07)`), subtle top inner highlights on active pills (`inset 0 1px 0 rgba(255, 255, 255, 0.06)`), zero nested cards, and zero decorative borders or 2px left accent bars.
 
-## Color Tokens (VSCode One Dark Pro)
+## Color Tokens
 
 ### Surfaces
-- `--bg-well`: `#181a1f` — Deepest inset trough for range slider tracks and flush 1px structural pane seams
-- `--bg-recessed`: `#1e2227` — Recessed inputs, `<select>` wells, preset pills, and segmented filter tracks
-- `--bg-dock`: `#21252b` — Top command bar, collapsible left sidebar, right inspector dock, sticky table header, settings groups, status footer
-- `--bg-canvas`: `#282c34` — Primary workspace editor canvas (Device Table, Traffic view, History log)
-- `--bg-surface-subtle`: `#2c313a` — Resting action buttons, vendor pills, and dock hover states
-- `--bg-surface-elevated`: `#323842` — Hovered device rows and active segmented filter tab
-- `--bg-surface-active`: `#353b45` — Selected/inspected device row and focused input surface
-- `--bg-selection-strong`: `#3e4451` — Pressed controls and active preset pills
+- `--bg-rail`: `#0d0d0f` — Slim collapsible navigation rail (`172px` / `52px`)
+- `--bg-canvas`: `#111113` — Primary workspace surface, search bar, and device list
+- `--bg-bar`: `#131316` — Whisper-quiet `38px` top drag bar and `36px` bottom action bar
+- `--bg-detail`: `#151518` — Flush docked `List.Item.Detail` pane, chart container, and Preferences inset groups
+- `--bg-elevated`: `#1b1b1f` — Elevated control fills
+- `--bg-popover`: `rgba(22, 22, 26, 0.96)` — Floating Raycast popovers (`Ctrl+K` Actions, Adapter menu, Filter dropdowns, Toasts) with `backdrop-blur-xl`
+- `--bg-active`: `rgba(255, 255, 255, 0.085)` — Active nav item and selected list row pill
+- `--bg-active-strong`: `rgba(255, 255, 255, 0.12)` — Pressed or emphasized control fill
+
+### Borders
+- `--border-seam`: `rgba(255, 255, 255, 0.07)` — Structural pane dividers
+- `--border-subtle`: `rgba(255, 255, 255, 0.055)` — Metadata and event row hairlines
+- `--border-control`: `rgba(255, 255, 255, 0.08)` — Dropdown triggers, inset inputs, preference groups
+- `--border-popover`: `rgba(255, 255, 255, 0.14)` — Floating popover outlines
 
 ### Foreground Hierarchy
-- `--fg-bright`: `#d7dae0` — Active headings, selected hostnames, primary metrics
-- `--fg-primary`: `#abb2bf` — Standard One Dark Pro body text, IPv4 addresses, control labels
-- `--fg-secondary`: `#7f848e` — Column headers, MAC addresses, vendor labels, units
-- `--fg-muted`: `#5c6370` — Offline indicators, placeholders, relative timestamps
+- `--fg-primary`: `#f4f4f6` — Titles, active items, metadata values, primary readouts
+- `--fg-secondary`: `#a1a1aa` — Resting body labels and icon strokes
+- `--fg-muted`: `#71717a` — Metadata keys, section labels, secondary readouts, resting nav labels
+- `--fg-faint`: `#52525b` — Counts, muted role labels (`Gateway`, `This PC`), compact timestamps
 
-### Semantic Accents
-- `--accent-blue`: `#61afef` — Primary selection bar, 100% nominal bandwidth fill, throughput trace, Gateway badge
-- `--accent-cyan`: `#56b6c2` — Workstation (`This PC`) badge and live telemetry accent
-- `--accent-green`: `#98c379` — Engine active dot, Online status, ARP Defender active, low RTT (`<=25ms`), Restore actions
-- `--accent-yellow`: `#e5c07b` — Throttled bandwidth (`1..99%`), moderate RTT (`26..80ms`), Lock-New armed
-- `--accent-orange`: `#d19a66` — Sustained shaping warning
-- `--accent-red`: `#e06c75` — Severed connection (`Cut` / `0%`), high RTT (`>80ms`), dropped packets
-- `--accent-purple`: `#c678dd` — Artificial packet delay (`Lag` switch active)
+### Restrained Semantic Accents (Active States Only)
+- `--accent-brand` / `--accent-danger`: `#ff6363` (`#ff7a7a` text, `rgba(255, 99, 99, 0.14)` tint) — Brand mark, Cut state, Dropped packets, Traffic trace stroke
+- `--accent-live`: `#30d158` (`#4ade80` text, `rgba(48, 209, 88, 0.12)` tint) — Capturing status dot, Online tag, ARP Defender switch, Restore actions
+- `--accent-warn`: `#ffb340` (`#ffc266` text, `rgba(255, 179, 64, 0.14)` tint) — Throttled bandwidth (`1..99%`), Lock New switch, Standby dot
+- `--accent-lag`: `#bf5af2` (`#d896ff` text, `rgba(191, 90, 242, 0.14)` tint) — Active latency injection
 
-## Typography & Scannability
-- **UI Sans**: `"Segoe UI Variable Text", "Inter", "Segoe UI", system-ui, sans-serif`
-- **Telemetry Mono**: `"JetBrains Mono", "Cascadia Mono", "Cascadia Code", Consolas, monospace` with `font-variant-numeric: tabular-nums` enforced via `.num` on all IPs, MACs, RTTs, percentages, and packet counters.
+## Typography & Icons
+- **UI Sans:** `"Inter", -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif` (`13px` base) with `.tnum` (`font-variant-numeric: tabular-nums`) on all numbers, IPs, MACs, percentages, RTTs, throughput, and timestamps.
+- **Monospace (`.mono`):** Reserved strictly for file paths and local storage filenames (`hostnames.json`, `history.jsonl`).
+- **Icons:** Crisp `lucide-react` monochrome stroke icons (`16px` bare in list rows, `18px` inside `38×38px` squircle tile in Detail hero). Zero OS emojis.
+- **Selective Text Selection:** Global chrome uses `user-select: none`; telemetry values (`IP Address`, `MAC Address`, `Data Folder`) carry `.selectable` for direct copy.
 
-## Layout & Operate Ergonomics
-- **4-Column Fixed-Track Device Table**:
-  1. `Device`: Borderless `30px` icon well + online indicator dot + resolved hostname + inline role/state pills
-  2. `Address & Vendor`: Tabular IPv4 + MAC address + borderless OUI Vendor pill
-  3. `Latency & Seen`: Color-coded RTT ms + active lag badge + relative last-seen timestamp
-  4. `Bandwidth & Controls`: Always-visible inline `0..100%` range slider, tabular percentage readout, `25%/50%/100%` presets, 1-click `Cut/Restore`, and 1-click `Lag` switch.
-- **Flush Collapsible Docks**: Left Sidebar (`220px` / `50px`) and Right Inspector (`336px`) use flush sections without nested card-in-card wrappers.
+## Layout & Interaction Architecture
+- **Top Bar (`38px`):** Frameless Windows drag bar with `N Nephilim` brand on left; single borderless status trigger (`● 18.4 Mb/s ▾` / `Standby ▾`) opening the anchored Adapter Popover (`Interface`, `Rescan Subnet`, `Attach/Detach`) beside flush Windows window controls on right.
+- **Slim Glass Rail (`172px` / `52px`):** 4 views (`Devices`, `Traffic`, `History`, `Settings`), hairline divider, permanent 1-click `Defender` & `Lock New` macOS pill toggles, and quiet `Online`/`Off` + collapse (`Ctrl+B`) footer.
+- **Devices Workspace:** Full-width `50px` Search Bar (`Search devices...` + `All Devices ▾` dropdown), flush zero-gap `40%` / `60%` Master-Detail split (`DeviceList` single-line non-wrapping `38px` rows grouped into `Active` and `Local Network`; `DeviceDetail` upper hero + ghost slider/stops + inline `Lag` with on-demand `Split ▾` RX/TX + lower Raycast `Metadata` table), and `36px` bottom `ActionBar` (`Restore all` link when rules active, `Cut ↵`, `Actions Ctrl K`).
+- **Keyboard Ergonomics:** `↑`/`↓` list navigation (works even while search is focused), `Enter` Cut/Restore, `Ctrl+K` filterable Actions Popover, `Ctrl+1..4` view switching, `Ctrl+B` rail toggle, `/` or `Ctrl+F` search focus, `Ctrl+L` lag toggle, `Ctrl+Backspace` reset rules, `Ctrl+Shift+R` rescan, and `Esc` cascade (popover → search → blur).
