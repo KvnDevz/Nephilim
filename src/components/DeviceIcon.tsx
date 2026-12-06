@@ -22,10 +22,7 @@ export type DeviceIconTone =
   | "bright"
   | "warn"
   | "danger"
-  | "muted"
-  | "normal"
-  | "blue"
-  | "cyan";
+  | "muted";
 
 export function DeviceIcon({
   kind,

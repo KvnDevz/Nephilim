@@ -1,6 +1,6 @@
 import { cn } from "../lib/format";
 
-export type ToggleTone = "live" | "warn" | "danger" | "green" | "yellow";
+export type ToggleTone = "live" | "warn" | "danger";
 
 export function Toggle({
   checked,
@@ -16,7 +16,7 @@ export function Toggle({
   tone?: ToggleTone;
 }) {
   const trackColor =
-    tone === "warn" || tone === "yellow"
+    tone === "warn"
       ? "var(--accent-warn)"
       : tone === "danger"
         ? "var(--accent-danger)"

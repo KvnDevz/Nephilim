@@ -1,18 +1,30 @@
 import { useEffect, useMemo, useState } from "react";
-import { ArrowDown, ArrowUp, Zap, RotateCcw } from "lucide-react";
+import { RotateCcw } from "lucide-react";
 import { formatBits, formatCount } from "../lib/format";
 import type { EngineStatus, Host } from "../lib/ipc";
+import {
+  displayName,
+  isHostControlled,
+  isHostCut,
+  isHostLagged,
+} from "../lib/devices";
 import { DeviceIcon } from "./DeviceIcon";
-import { displayName, Pill } from "./DeviceRow";
+import { ActionBar } from "./ActionBar";
 
 export function TrafficView({
   status,
   devices,
+  attached = true,
   onResetDevice,
+  onResetAll,
+  onOpenActions,
 }: {
   status: EngineStatus | null;
   devices: Host[];
+  attached?: boolean;
   onResetDevice: (mac: string) => void;
+  onResetAll?: () => void;
+  onOpenActions?: () => void;
 }) {
   const [samples, setSamples] = useState<number[]>(() =>
     new Array(60).fill(status?.throughput_bps ?? 0),
@@ -22,178 +34,151 @@ export function TrafficView({
     const id = window.setInterval(() => {
       setSamples((prev) => {
         const next = prev.slice(1);
-        next.push(status?.throughput_bps ?? 0);
+        next.push(attached ? (status?.throughput_bps ?? 0) : 0);
         return next;
       });
     }, 900);
     return () => window.clearInterval(id);
-  }, [status?.throughput_bps]);
+  }, [attached, status?.throughput_bps]);
 
   const peak = Math.max(...samples, 1_000_000);
-  const now = formatBits(status?.throughput_bps ?? 0);
+  const now = formatBits(attached ? (status?.throughput_bps ?? 0) : 0);
   const peakFmt = formatBits(Math.max(...samples, 0));
-  const controlled = devices.filter(
-    (d) => d.cut || d.speed < 100 || d.lag_in > 0 || d.lag_out > 0,
-  );
+  const controlled = attached ? devices.filter(isHostControlled) : [];
   const dropped = status?.dropped_packets ?? 0;
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto bg-[#0f1219] p-5">
-      {/* Top: Flat Tonal Throughput Block */}
-      <section className="rounded-[6px] bg-[#0d1017] p-4">
-        <div className="mb-3 flex flex-wrap items-end justify-between gap-4">
-          <div>
-            <span className="text-[12px] font-medium text-[#7f848e]">
-              Live interface throughput
-            </span>
-            <div className="mt-1 flex items-baseline gap-2">
-              <span className="num text-[24px] font-semibold leading-none text-[#d7dae0]">
+    <div className="flex min-h-0 flex-1 flex-col bg-[var(--bg-canvas)]">
+      <div className="flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto px-6 py-5">
+        {/* Throughput Hero & Area Chart */}
+        <section className="flex flex-col gap-3">
+          <div className="flex flex-wrap items-end justify-between gap-4">
+            <div className="flex items-baseline gap-2">
+              <span className="tnum text-[26px] font-semibold leading-none tracking-[-0.02em] text-[#f5f5f7]">
                 {now.value}
               </span>
-              <span className="num text-[12px] text-[#7f848e]">{now.unit}</span>
-              <span className="num ml-2 text-[11.5px] text-[#5c6370]">
+              <span className="tnum text-[13px] text-[var(--fg-muted)]">
+                {now.unit}
+              </span>
+              <span className="tnum ml-2 text-[12px] text-[var(--fg-faint)]">
                 Peak {peakFmt.value} {peakFmt.unit}
               </span>
             </div>
+
+            <div className="tnum flex items-center gap-5 text-[12px] text-[var(--fg-muted)]">
+              <span>
+                RX{" "}
+                <strong className="ml-1 font-medium text-[var(--fg-primary)]">
+                  {formatCount(status?.rx_packets ?? 0)}
+                </strong>
+              </span>
+              <span>
+                TX{" "}
+                <strong className="ml-1 font-medium text-[var(--fg-primary)]">
+                  {formatCount(status?.tx_packets ?? 0)}
+                </strong>
+              </span>
+              <span>
+                Drop{" "}
+                <strong
+                  className="ml-1 font-medium"
+                  style={{
+                    color:
+                      dropped > 0
+                        ? "var(--accent-danger-soft)"
+                        : "var(--fg-primary)",
+                  }}
+                >
+                  {formatCount(dropped)}
+                </strong>
+              </span>
+            </div>
           </div>
 
-          <div className="flex items-center gap-4 text-[12px]">
-            <span className="num flex items-center gap-1.5 text-[#abb2bf]">
-              <ArrowDown size={13} className="text-[#61afef]" />
-              {formatCount(status?.rx_packets ?? 0)} RX
-            </span>
-            <span className="num flex items-center gap-1.5 text-[#abb2bf]">
-              <ArrowUp size={13} className="text-[#56b6c2]" />
-              {formatCount(status?.tx_packets ?? 0)} TX
-            </span>
-            <span
-              className="num flex items-center gap-1.5"
-              style={{
-                color: dropped > 0 ? "var(--accent-red)" : "var(--fg-secondary)",
-              }}
-            >
-              <Zap size={13} />
-              {formatCount(dropped)} dropped
-            </span>
-          </div>
-        </div>
-
-        <ThroughputChart samples={samples} peak={peak} />
-      </section>
-
-      {/* Bottom Grid: Session Counters + Active Traffic Rules */}
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-        <section className="rounded-[6px] bg-[#0d1017] p-4">
-          <h2 className="text-[12.5px] font-semibold text-[#d7dae0]">
-            Packet accounting
-          </h2>
-          <p className="mt-0.5 text-[11.5px] text-[#7f848e]">
-            Cumulative frame statistics for the current capture session.
-          </p>
-
-          <div className="mt-4 grid grid-cols-3 gap-3">
-            <MetricTile
-              label="Frames received"
-              value={formatCount(status?.rx_packets ?? 0)}
-              color="var(--fg-bright)"
-            />
-            <MetricTile
-              label="Frames relayed"
-              value={formatCount(status?.tx_packets ?? 0)}
-              color="var(--fg-bright)"
-            />
-            <MetricTile
-              label="Frames dropped"
-              value={formatCount(dropped)}
-              color={dropped > 0 ? "var(--accent-red)" : "var(--fg-bright)"}
-            />
-            <MetricTile
-              label="Discovered hosts"
-              value={String(status?.host_count ?? 0)}
-              color="var(--fg-bright)"
-            />
-            <MetricTile
-              label="Active rules"
-              value={String(status?.target_count ?? 0)}
-              color={
-                (status?.target_count ?? 0) > 0
-                  ? "var(--accent-yellow)"
-                  : "var(--fg-bright)"
-              }
-            />
-            <MetricTile
-              label="Gateway IPv4"
-              value={status?.gateway_ip || "—"}
-              color="var(--accent-blue)"
-            />
-          </div>
+          <ThroughputChart samples={samples} peak={peak} />
         </section>
 
-        <section className="flex flex-col rounded-[6px] bg-[#0d1017] p-4">
-          <div className="flex items-center justify-between">
-            <div>
-              <h2 className="text-[12.5px] font-semibold text-[#d7dae0]">
-                Active shaping & cut rules
-              </h2>
-              <p className="mt-0.5 text-[11.5px] text-[#7f848e]">
-                Hosts currently intercepted by the Nephilim packet shaper.
-              </p>
-            </div>
-            <span className="num rounded-[3px] bg-[#12151e] px-2 py-0.5 text-[11px] text-[#7f848e]">
-              {controlled.length} active
+        {/* Compact Hairline Metric Strip */}
+        <section className="grid grid-cols-3 border-y border-[var(--border-seam)] py-3">
+          <StatCell
+            label="Hosts"
+            value={attached ? String(status?.host_count ?? 0) : "0"}
+          />
+          <StatCell
+            label="Active Rules"
+            value={String(controlled.length)}
+            tone={controlled.length > 0 ? "warn" : "default"}
+          />
+          <StatCell
+            label="Gateway"
+            value={status?.gateway_ip || "—"}
+          />
+        </section>
+
+        {/* Single-Line Active Rules List */}
+        <section className="flex flex-col gap-1.5">
+          <div className="flex items-center gap-1.5 px-2 text-[11.5px] font-medium text-[var(--fg-muted)]">
+            <span>Active Rules</span>
+            <span className="tnum text-[11px] font-normal text-[var(--fg-faint)]">
+              {controlled.length}
             </span>
           </div>
 
           {controlled.length === 0 ? (
-            <div className="flex flex-1 flex-col items-center justify-center py-10 text-center">
-              <p className="text-[12.5px] text-[#7f848e]">
-                All hosts are running at unthrottled full speed (100%).
-              </p>
+            <div className="rounded-[9px] border border-[var(--border-subtle)] bg-[var(--bg-detail)] px-4 py-7 text-center text-[12.5px] text-[var(--fg-muted)]">
+              {attached ? "All devices at 100%" : "Engine standby"}
             </div>
           ) : (
-            <div className="mt-3 flex flex-col gap-1">
+            <div className="flex flex-col gap-[1px]">
               {controlled.map((host) => {
-                const isCut = host.cut || host.speed === 0;
-                const isLag = host.lag_in > 0 || host.lag_out > 0;
+                const cut = isHostCut(host);
+                const lagged = isHostLagged(host);
+                const maxLag = Math.max(host.lag_in, host.lag_out);
                 return (
                   <div
                     key={host.mac}
-                    className="flex h-[38px] items-center justify-between gap-2.5 rounded-[4px] bg-[#12151e] px-3"
-                    style={{
-                      boxShadow: isCut
-                        ? "inset 2px 0 0 var(--accent-red)"
-                        : "inset 2px 0 0 var(--accent-yellow)",
-                    }}
+                    className="flex h-[38px] items-center justify-between gap-3 rounded-[8px] px-2.5 transition-colors hover:bg-white/[0.04]"
                   >
-                    <div className="flex min-w-0 items-center gap-2">
+                    <div className="flex min-w-0 items-center gap-2.5">
                       <DeviceIcon
                         kind={host.is_self ? "self" : host.kind}
-                        tone={isCut ? "danger" : "warn"}
-                        size={14}
+                        tone={cut ? "danger" : "warn"}
+                        size={16}
                       />
-                      <span className="truncate text-[12.5px] font-medium text-[#d7dae0]">
+                      <span className="truncate text-[13px] font-medium text-[var(--fg-primary)]">
                         {displayName(host)}
                       </span>
-                      <span className="num text-[11.5px] text-[#7f848e]">
+                      <span className="tnum shrink-0 text-[12px] text-[var(--fg-muted)]">
                         {host.ip}
                       </span>
                     </div>
 
-                    <div className="flex items-center gap-2">
-                      {isLag && (
-                        <Pill tone="purple">
-                          ↓{host.lag_in} ↑{host.lag_out}ms
-                        </Pill>
-                      )}
-                      <Pill tone={isCut ? "red" : "yellow"}>
-                        {isCut ? "Cut (0%)" : `${host.speed}%`}
-                      </Pill>
+                    <div className="flex shrink-0 items-center gap-3">
+                      <span
+                        className="tnum text-[12px] font-medium"
+                        style={{
+                          color: cut
+                            ? "var(--accent-danger-soft)"
+                            : host.speed < 100
+                              ? "var(--accent-warn-soft)"
+                              : "var(--accent-lag-soft)",
+                        }}
+                      >
+                        {cut
+                          ? "Cut"
+                          : host.speed < 100
+                            ? lagged
+                              ? `${host.speed}% · +${maxLag}ms`
+                              : `${host.speed}%`
+                            : `+${maxLag}ms`}
+                      </span>
+
                       <button
                         type="button"
                         onClick={() => onResetDevice(host.mac)}
-                        className="flex h-[22px] items-center gap-1 rounded-[3px] bg-[#161a24] px-2 text-[11px] text-[#abb2bf] transition-colors hover:bg-[#222938] hover:text-[#d7dae0]"
+                        className="flex h-[24px] cursor-pointer items-center gap-1 rounded-[6px] px-2 text-[11.5px] text-[var(--fg-secondary)] transition-colors hover:bg-white/[0.08] hover:text-[var(--fg-primary)]"
                       >
-                        <RotateCcw size={10} />
+                        <RotateCcw size={11} />
                         <span>Restore</span>
                       </button>
                     </div>
@@ -204,6 +189,20 @@ export function TrafficView({
           )}
         </section>
       </div>
+
+      <ActionBar
+        statusDot={attached ? "live" : "warn"}
+        statusText={
+          !attached
+            ? "Standby"
+            : controlled.length > 0
+              ? `${controlled.length} active`
+              : "Online"
+        }
+        showRestoreAll={attached && controlled.length > 0}
+        onRestoreAll={onResetAll}
+        onOpenActions={onOpenActions ?? (() => {})}
+      />
     </div>
   );
 }
@@ -211,7 +210,7 @@ export function TrafficView({
 function ThroughputChart({ samples, peak }: { samples: number[]; peak: number }) {
   const path = useMemo(() => {
     const w = 100;
-    const h = 36;
+    const h = 34;
     const step = w / Math.max(1, samples.length - 1);
     const pts = samples.map((v, i) => {
       const norm = Math.min(1, v / peak);
@@ -225,39 +224,39 @@ function ThroughputChart({ samples, peak }: { samples: number[]; peak: number })
   }, [samples, peak]);
 
   return (
-    <div className="h-[104px] w-full rounded-[4px] bg-[#12151e] p-2">
+    <div className="h-[116px] w-full rounded-[10px] border border-[var(--border-control)] bg-[var(--bg-detail)] p-2.5">
       <svg
-        viewBox="0 0 100 36"
+        viewBox="0 0 100 34"
         preserveAspectRatio="none"
         className="h-full w-full"
         aria-hidden
       >
         <defs>
-          <linearGradient id="odp-trace-fill" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor="rgba(97, 175, 239, 0.20)" />
-            <stop offset="100%" stopColor="rgba(97, 175, 239, 0.0)" />
+          <linearGradient id="rc-trace-fill" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor="rgba(255, 99, 99, 0.24)" />
+            <stop offset="100%" stopColor="rgba(255, 99, 99, 0)" />
           </linearGradient>
         </defs>
 
-        {[9, 18, 27].map((y) => (
+        {[8.5, 17, 25.5].map((y) => (
           <line
             key={y}
             x1="0"
             x2="100"
             y1={y}
             y2={y}
-            stroke="#181c26"
+            stroke="rgba(255,255,255,0.05)"
             strokeWidth="1"
             vectorEffect="non-scaling-stroke"
           />
         ))}
 
-        <path d={path.area} fill="url(#odp-trace-fill)" />
+        <path d={path.area} fill="url(#rc-trace-fill)" />
         <path
           d={path.line}
           fill="none"
-          stroke="#61afef"
-          strokeWidth="1.6"
+          stroke="#ff6363"
+          strokeWidth="1.5"
           strokeLinejoin="round"
           strokeLinecap="round"
           vectorEffect="non-scaling-stroke"
@@ -267,24 +266,27 @@ function ThroughputChart({ samples, peak }: { samples: number[]; peak: number })
   );
 }
 
-function MetricTile({
+function StatCell({
   label,
   value,
-  color,
+  tone = "default",
 }: {
   label: string;
   value: string;
-  color: string;
+  tone?: "default" | "warn";
 }) {
   return (
-    <div className="rounded-[4px] bg-[#12151e] px-3 py-2.5">
-      <div className="text-[11px] text-[#7f848e]">{label}</div>
-      <div
-        className="num mt-1 truncate text-[16px] font-semibold leading-tight"
-        style={{ color }}
+    <div className="flex flex-col gap-0.5 px-2">
+      <span className="text-[11.5px] text-[var(--fg-muted)]">{label}</span>
+      <span
+        className="tnum text-[14.5px] font-semibold"
+        style={{
+          color:
+            tone === "warn" ? "var(--accent-warn-soft)" : "var(--fg-primary)",
+        }}
       >
         {value}
-      </div>
+      </span>
     </div>
   );
 }

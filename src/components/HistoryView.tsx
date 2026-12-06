@@ -1,25 +1,63 @@
-import { useEffect, useState } from "react";
-import { RefreshCw, History as HistoryIcon } from "lucide-react";
+import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { AnimatePresence, motion } from "motion/react";
+import { ChevronDown, Check, X, Clock } from "lucide-react";
 import { api, type HistoryEntry } from "../lib/ipc";
 import { cn } from "../lib/format";
-import { Pill } from "./DeviceRow";
+import {
+  filterHistory,
+  formatHistoryTime,
+  normalizeHistoryKind,
+  type EffectiveHistoryKind,
+  type HistoryKind,
+} from "../lib/history";
+import { ActionBar } from "./ActionBar";
 
-const KIND_BADGE: Record<
-  string,
-  { tone: "blue" | "cyan" | "green" | "yellow" | "red" | "purple" | "neutral"; label: string }
-> = {
-  speed: { tone: "yellow", label: "Speed" },
-  cut: { tone: "red", label: "Cut" },
-  lag: { tone: "purple", label: "Lag" },
-  restore: { tone: "green", label: "Restore" },
-  lock_new: { tone: "red", label: "Lock New" },
-  defend: { tone: "blue", label: "Defender" },
-  attach: { tone: "cyan", label: "Attach" },
+const KIND_FILTERS: { key: HistoryKind; label: string }[] = [
+  { key: "all", label: "All Events" },
+  { key: "cut", label: "Cut" },
+  { key: "speed", label: "Speed" },
+  { key: "lag", label: "Lag" },
+  { key: "restore", label: "Restore" },
+  { key: "defender", label: "Defender" },
+  { key: "lock_new", label: "Lock New" },
+  { key: "attach", label: "Attach" },
+];
+
+const KIND_META: Record<EffectiveHistoryKind, { label: string; color: string }> = {
+  cut: { label: "Cut", color: "var(--accent-danger-soft)" },
+  speed: { label: "Speed", color: "var(--accent-warn-soft)" },
+  lag: { label: "Lag", color: "var(--accent-lag-soft)" },
+  restore: { label: "Restore", color: "var(--accent-live-soft)" },
+  defender: { label: "Defender", color: "var(--accent-live-soft)" },
+  lock_new: { label: "Lock New", color: "var(--accent-warn-soft)" },
+  attach: { label: "Attach", color: "var(--fg-secondary)" },
+  other: { label: "Event", color: "var(--fg-muted)" },
 };
 
-export function HistoryView() {
+export function HistoryView({
+  query: controlledQuery,
+  onQuery: controlledOnQuery,
+  refreshNonce = 0,
+  searchInputRef,
+  onOpenActions,
+}: {
+  query?: string;
+  onQuery?: (q: string) => void;
+  refreshNonce?: number;
+  searchInputRef?: RefObject<HTMLInputElement | null>;
+  onOpenActions?: () => void;
+}) {
   const [entries, setEntries] = useState<HistoryEntry[]>([]);
   const [loading, setLoading] = useState(true);
+  const [internalQuery, setInternalQuery] = useState("");
+  const [kindFilter, setKindFilter] = useState<HistoryKind>("all");
+  const [menuOpen, setMenuOpen] = useState(false);
+
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+
+  const query = controlledQuery ?? internalQuery;
+  const setQuery = controlledOnQuery ?? setInternalQuery;
 
   const load = async () => {
     setLoading(true);
@@ -34,82 +72,202 @@ export function HistoryView() {
 
   useEffect(() => {
     void load();
-  }, []);
+  }, [refreshNonce]);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      const target = e.target as Node;
+      if (
+        menuRef.current &&
+        !menuRef.current.contains(target) &&
+        triggerRef.current &&
+        !triggerRef.current.contains(target)
+      ) {
+        setMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setMenuOpen(false);
+      }
+    };
+    window.addEventListener("mousedown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      window.removeEventListener("mousedown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown, true);
+    };
+  }, [menuOpen]);
+
+  const visible = useMemo(
+    () => filterHistory(entries, query, kindFilter),
+    [entries, query, kindFilter],
+  );
+
+  const activeFilterLabel =
+    KIND_FILTERS.find((f) => f.key === kindFilter)?.label ?? "All Events";
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col bg-[#0f1219]">
-      {/* Subheader */}
-      <div
-        className="flex h-[40px] shrink-0 items-center justify-between px-4"
-        style={{ borderBottom: "1px solid var(--border-structural)" }}
-      >
-        <div className="flex items-center gap-2.5">
-          <h2 className="text-[13px] font-semibold text-[#d7dae0]">
-            Session & Audit History
-          </h2>
-          <span className="num rounded-[3px] bg-[#12151e] px-2 py-0.5 text-[11px] text-[#7f848e]">
-            {entries.length} events
-          </span>
+    <div className="flex min-h-0 flex-1 flex-col bg-[var(--bg-canvas)]">
+      {/* Top 50px Search & Filter Bar */}
+      <div className="relative flex h-[50px] shrink-0 items-center justify-between gap-3 border-b border-[var(--border-seam)] px-4">
+        <div className="flex min-w-0 flex-1 items-center gap-2">
+          <input
+            ref={searchInputRef}
+            data-search-input="true"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Filter history..."
+            spellCheck={false}
+            aria-label="Filter history"
+            className="h-full w-full bg-transparent text-[15px] font-normal tracking-[-0.01em] text-[var(--fg-primary)] placeholder:text-[#63636e] outline-none"
+          />
+          {query && (
+            <button
+              type="button"
+              onClick={() => setQuery("")}
+              className="grid h-5 w-5 shrink-0 cursor-pointer place-items-center rounded-[5px] text-[var(--fg-muted)] transition-colors hover:bg-white/[0.08] hover:text-[var(--fg-primary)]"
+              aria-label="Clear filter"
+            >
+              <X size={13} />
+            </button>
+          )}
         </div>
 
         <button
+          ref={triggerRef}
           type="button"
-          onClick={() => void load()}
-          className="flex h-[26px] items-center gap-1.5 rounded-[4px] bg-[#161a24] px-2.5 text-[11.5px] font-medium text-[#abb2bf] transition-colors hover:bg-[#1c212e] hover:text-[#d7dae0]"
+          onClick={() => setMenuOpen((o) => !o)}
+          aria-haspopup="listbox"
+          aria-expanded={menuOpen}
+          className={cn(
+            "flex h-[28px] shrink-0 cursor-pointer items-center gap-2 rounded-[7px] border border-[var(--border-control)] px-2.5 text-[12px] font-medium transition-colors",
+            menuOpen || kindFilter !== "all"
+              ? "bg-white/[0.085] text-[var(--fg-primary)]"
+              : "bg-white/[0.05] text-[#d4d4d8] hover:bg-white/[0.08]",
+          )}
         >
-          <RefreshCw size={12} className={cn(loading && "animate-spin")} />
-          <span>Refresh</span>
+          <span>{activeFilterLabel}</span>
+          <ChevronDown
+            size={12}
+            className={cn(
+              "text-[var(--fg-muted)] transition-transform duration-150",
+              menuOpen && "rotate-180",
+            )}
+          />
         </button>
+
+        <AnimatePresence>
+          {menuOpen && (
+            <motion.div
+              ref={menuRef}
+              initial={{ opacity: 0, y: -4, scale: 0.98 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: -4, scale: 0.98 }}
+              transition={{ duration: 0.12, ease: [0.2, 0, 0, 1] }}
+              role="listbox"
+              aria-label="Filter history by action"
+              className="fixed right-4 top-[92px] z-40 w-[176px] rounded-[10px] border border-[var(--border-popover)] bg-[var(--bg-popover)] p-1.5 shadow-[0_18px_44px_rgba(0,0,0,0.7),inset_0_1px_0_rgba(255,255,255,0.08)] backdrop-blur-xl"
+            >
+              {KIND_FILTERS.map((opt) => {
+                const active = opt.key === kindFilter;
+                return (
+                  <button
+                    key={opt.key}
+                    type="button"
+                    role="option"
+                    aria-selected={active}
+                    onClick={() => {
+                      setKindFilter(opt.key);
+                      setMenuOpen(false);
+                    }}
+                    className={cn(
+                      "flex h-[28px] w-full cursor-pointer items-center gap-2 rounded-[7px] px-2 text-[12px] transition-colors",
+                      active
+                        ? "bg-white/[0.09] font-medium text-white"
+                        : "text-[#d4d4d8] hover:bg-white/[0.05]",
+                    )}
+                  >
+                    <span className="grid w-3.5 place-items-center">
+                      {active && <Check size={12} />}
+                    </span>
+                    <span>{opt.label}</span>
+                  </button>
+                );
+              })}
+            </motion.div>
+          )}
+        </AnimatePresence>
       </div>
 
-      {/* Column Headers */}
-      <div
-        className="grid h-[28px] shrink-0 grid-cols-[150px_96px_130px_145px_1fr] items-center gap-3 bg-[#0d1017] px-4 text-[11px] font-semibold text-[#7f848e]"
-        style={{ borderBottom: "1px solid var(--border-structural)" }}
-      >
-        <span>Timestamp</span>
-        <span>Action</span>
-        <span>IPv4 Address</span>
-        <span>MAC Address</span>
-        <span>Detail</span>
-      </div>
-
-      {/* Event Rows */}
-      <div className="min-h-0 flex-1 overflow-y-auto">
-        {entries.length === 0 ? (
-          <div className="flex h-full flex-col items-center justify-center gap-2 py-20 text-center">
-            <HistoryIcon size={20} className="text-[#5c6370]" />
-            <p className="text-[13px] font-medium text-[#d7dae0]">No events recorded</p>
-            <p className="max-w-[280px] text-[12px] text-[#7f848e]">
-              Bandwidth changes, cuts, lag switches, and protection events are logged here automatically.
+      {/* Single-Line Event Rows */}
+      <div className="min-h-0 flex-1 overflow-y-auto px-4 py-2">
+        {visible.length === 0 ? (
+          <div className="flex h-full flex-col items-center justify-center gap-2 text-center">
+            <Clock size={18} className="text-[var(--fg-faint)]" />
+            <p className="text-[13px] font-medium text-[var(--fg-primary)]">
+              {entries.length === 0 ? "No events yet" : "No matching events"}
             </p>
+            {(query || kindFilter !== "all") && (
+              <button
+                type="button"
+                onClick={() => {
+                  setQuery("");
+                  setKindFilter("all");
+                }}
+                className="mt-0.5 cursor-pointer rounded-[7px] bg-white/[0.06] px-2.5 py-1 text-[12px] text-[#d4d4d8] transition-colors hover:bg-white/[0.1] hover:text-white"
+              >
+                Clear filter
+              </button>
+            )}
           </div>
         ) : (
-          entries.map((e, i) => {
-            const badge = KIND_BADGE[e.kind] ?? {
-              tone: "neutral" as const,
-              label: e.kind,
-            };
-            return (
-              <div
-                key={`${e.ts}-${i}`}
-                className="grid h-[36px] grid-cols-[150px_96px_130px_145px_1fr] items-center gap-3 px-4 text-[12px] transition-colors hover:bg-[#1c212e]"
-                style={{ borderBottom: "1px solid var(--border-subtle)" }}
-              >
-                <span className="num text-[#7f848e]">
-                  {e.ts.replace("T", " ").replace("Z", "")}
-                </span>
-                <div>
-                  <Pill tone={badge.tone}>{badge.label}</Pill>
+          <div className="flex flex-col">
+            {visible.map((entry, idx) => {
+              const kind = normalizeHistoryKind(entry);
+              const meta = KIND_META[kind];
+              return (
+                <div
+                  key={`${entry.ts}-${idx}`}
+                  className="grid h-[36px] grid-cols-[74px_118px_1fr_72px] items-center gap-3 border-b border-[var(--border-subtle)] px-2 text-[12.5px] last:border-b-0 hover:bg-white/[0.03]"
+                >
+                  <span
+                    className="truncate font-medium"
+                    style={{ color: meta.color }}
+                  >
+                    {meta.label}
+                  </span>
+                  <span className="tnum selectable truncate text-[var(--fg-primary)]">
+                    {entry.ip || "—"}
+                  </span>
+                  <span className="truncate text-[var(--fg-secondary)]">
+                    {entry.detail}
+                  </span>
+                  <span className="tnum text-right text-[11.5px] text-[var(--fg-faint)]">
+                    {formatHistoryTime(entry.ts)}
+                  </span>
                 </div>
-                <span className="num text-[#abb2bf]">{e.ip || "—"}</span>
-                <span className="num text-[11.5px] text-[#5c6370]">{e.mac || "—"}</span>
-                <span className="truncate text-[#abb2bf]">{e.detail}</span>
-              </div>
-            );
-          })
+              );
+            })}
+          </div>
         )}
       </div>
+
+      <ActionBar
+        statusDot="muted"
+        statusText={
+          loading ? "Loading..." : `${visible.length} events`
+        }
+        primaryAction={{
+          label: "Refresh",
+          keys: ["Ctrl", "R"],
+          disabled: loading,
+          onClick: () => void load(),
+        }}
+        onOpenActions={onOpenActions ?? (() => {})}
+      />
     </div>
   );
 }
