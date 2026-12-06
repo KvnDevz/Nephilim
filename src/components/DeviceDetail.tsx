@@ -3,13 +3,14 @@ import { Shield, Copy, Check, ChevronDown, Monitor } from "lucide-react";
 import { cn, timeAgo } from "../lib/format";
 import type { Host } from "../lib/ipc";
 import {
-  clampLag,
   clampSpeed,
   displayName,
   isHostAsymmetricLag,
   isHostCut,
   isHostLagged,
   isHostProtected,
+  isSliderAdjustmentKey,
+  parseLagDraft,
 } from "../lib/devices";
 import { DeviceIcon } from "./DeviceIcon";
 
@@ -197,9 +198,11 @@ export function DeviceDetail({
                   onBlur={() => {
                     if (draftSpeed !== null) commitSpeed(draftSpeed);
                   }}
-                  onKeyUp={(e) =>
-                    commitSpeed(Number((e.target as HTMLInputElement).value))
-                  }
+                  onKeyUp={(e) => {
+                    if (isSliderAdjustmentKey(e.key)) {
+                      commitSpeed(Number((e.target as HTMLInputElement).value));
+                    }
+                  }}
                   className="rc-slider w-full"
                   style={
                     {
@@ -375,6 +378,22 @@ function LagField({
   onChange: (v: number) => void;
   onCommit: (v: number) => void;
 }) {
+  const [draft, setDraft] = useState(String(value));
+  const skipNextBlur = useRef(false);
+
+  useEffect(() => {
+    setDraft(String(value));
+  }, [value]);
+
+  const flushCommit = () => {
+    const parsed = parseLagDraft(draft, value);
+    setDraft(String(parsed.value));
+    if (parsed.changed) {
+      onChange(parsed.value);
+      onCommit(parsed.value);
+    }
+  };
+
   return (
     <label className="flex h-[28px] items-center justify-between gap-2 rounded-[7px] border border-[var(--border-control)] bg-white/[0.03] px-2.5 text-[11.5px] focus-within:border-white/[0.2] focus-within:bg-white/[0.05]">
       <span className="text-[var(--fg-muted)]">{label}</span>
@@ -384,15 +403,27 @@ function LagField({
           min={0}
           max={5000}
           step={25}
-          value={value}
+          value={draft}
           disabled={disabled}
           aria-label={`${label} lag in milliseconds`}
-          onChange={(e) => onChange(clampLag(Number(e.target.value)))}
-          onBlur={() => onCommit(clampLag(value))}
+          onChange={(e) => setDraft(e.target.value)}
+          onBlur={() => {
+            if (skipNextBlur.current) {
+              skipNextBlur.current = false;
+              return;
+            }
+            flushCommit();
+          }}
           onKeyDown={(e) => {
             if (e.key === "Enter") {
               e.stopPropagation();
-              onCommit(clampLag(value));
+              skipNextBlur.current = true;
+              flushCommit();
+              (e.target as HTMLInputElement).blur();
+            } else if (e.key === "Escape") {
+              e.stopPropagation();
+              skipNextBlur.current = true;
+              setDraft(String(value));
               (e.target as HTMLInputElement).blur();
             }
           }}

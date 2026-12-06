@@ -38,12 +38,18 @@ export function HistoryView({
   query: controlledQuery,
   onQuery: controlledOnQuery,
   refreshNonce = 0,
+  filterOpen = false,
+  onToggleFilter,
+  onCloseFilter,
   searchInputRef,
   onOpenActions,
 }: {
   query?: string;
   onQuery?: (q: string) => void;
   refreshNonce?: number;
+  filterOpen?: boolean;
+  onToggleFilter?: () => void;
+  onCloseFilter?: () => void;
   searchInputRef?: RefObject<HTMLInputElement | null>;
   onOpenActions?: () => void;
 }) {
@@ -51,7 +57,6 @@ export function HistoryView({
   const [loading, setLoading] = useState(true);
   const [internalQuery, setInternalQuery] = useState("");
   const [kindFilter, setKindFilter] = useState<HistoryKind>("all");
-  const [menuOpen, setMenuOpen] = useState(false);
 
   const triggerRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -75,7 +80,7 @@ export function HistoryView({
   }, [refreshNonce]);
 
   useEffect(() => {
-    if (!menuOpen) return;
+    if (!filterOpen) return;
     const onPointerDown = (e: MouseEvent) => {
       const target = e.target as Node;
       if (
@@ -84,22 +89,14 @@ export function HistoryView({
         triggerRef.current &&
         !triggerRef.current.contains(target)
       ) {
-        setMenuOpen(false);
-      }
-    };
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        setMenuOpen(false);
+        onCloseFilter?.();
       }
     };
     window.addEventListener("mousedown", onPointerDown);
-    window.addEventListener("keydown", onKeyDown, true);
     return () => {
       window.removeEventListener("mousedown", onPointerDown);
-      window.removeEventListener("keydown", onKeyDown, true);
     };
-  }, [menuOpen]);
+  }, [filterOpen, onCloseFilter]);
 
   const visible = useMemo(
     () => filterHistory(entries, query, kindFilter),
@@ -139,12 +136,12 @@ export function HistoryView({
         <button
           ref={triggerRef}
           type="button"
-          onClick={() => setMenuOpen((o) => !o)}
+          onClick={onToggleFilter}
           aria-haspopup="listbox"
-          aria-expanded={menuOpen}
+          aria-expanded={filterOpen}
           className={cn(
             "flex h-[28px] shrink-0 cursor-pointer items-center gap-2 rounded-[7px] border border-[var(--border-control)] px-2.5 text-[12px] font-medium transition-colors",
-            menuOpen || kindFilter !== "all"
+            filterOpen || kindFilter !== "all"
               ? "bg-white/[0.085] text-[var(--fg-primary)]"
               : "bg-white/[0.05] text-[#d4d4d8] hover:bg-white/[0.08]",
           )}
@@ -154,13 +151,13 @@ export function HistoryView({
             size={12}
             className={cn(
               "text-[var(--fg-muted)] transition-transform duration-150",
-              menuOpen && "rotate-180",
+              filterOpen && "rotate-180",
             )}
           />
         </button>
 
         <AnimatePresence>
-          {menuOpen && (
+          {filterOpen && (
             <motion.div
               ref={menuRef}
               initial={{ opacity: 0, y: -4, scale: 0.98 }}
@@ -181,7 +178,7 @@ export function HistoryView({
                     aria-selected={active}
                     onClick={() => {
                       setKindFilter(opt.key);
-                      setMenuOpen(false);
+                      onCloseFilter?.();
                     }}
                     className={cn(
                       "flex h-[28px] w-full cursor-pointer items-center gap-2 rounded-[7px] px-2 text-[12px] transition-colors",

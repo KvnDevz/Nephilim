@@ -128,3 +128,43 @@ export function clampLag(v: number): number {
   if (!Number.isFinite(v)) return 0;
   return Math.max(0, Math.min(5000, Math.round(v)));
 }
+
+export function computeFilterCounts(
+  devices: Host[],
+  attached: boolean,
+): Record<FilterKey, number> {
+  if (!attached) {
+    return { all: 0, online: 0, shaped: 0, cut: 0, lag: 0 };
+  }
+  return {
+    all: devices.length,
+    online: devices.filter((d) => d.online).length,
+    shaped: devices.filter((d) => isHostCut(d) || isHostThrottled(d)).length,
+    cut: devices.filter((d) => isHostCut(d)).length,
+    lag: devices.filter((d) => isHostLagged(d)).length,
+  };
+}
+
+const SLIDER_KEYS = new Set([
+  "ArrowLeft",
+  "ArrowRight",
+  "ArrowUp",
+  "ArrowDown",
+  "Home",
+  "End",
+  "PageUp",
+  "PageDown",
+]);
+
+export function isSliderAdjustmentKey(key: string): boolean {
+  return SLIDER_KEYS.has(key);
+}
+
+export function parseLagDraft(
+  draft: string,
+  previousValue: number,
+): { value: number; changed: boolean } {
+  const trimmed = draft.trim();
+  const parsed = trimmed === "" ? 0 : clampLag(Number(trimmed));
+  return { value: parsed, changed: parsed !== previousValue };
+}

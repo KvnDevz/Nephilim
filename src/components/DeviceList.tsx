@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type RefObject } from "react";
+import { useEffect, useRef, type RefObject } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import {
   ChevronDown,
@@ -33,6 +33,9 @@ export function DeviceSearchBar({
   filter,
   onFilter,
   counts,
+  filterOpen,
+  onToggleFilter,
+  onCloseFilter,
   searchInputRef,
 }: {
   query: string;
@@ -40,16 +43,18 @@ export function DeviceSearchBar({
   filter: FilterKey;
   onFilter: (f: FilterKey) => void;
   counts: Record<FilterKey, number>;
+  filterOpen: boolean;
+  onToggleFilter: () => void;
+  onCloseFilter: () => void;
   searchInputRef: RefObject<HTMLInputElement | null>;
 }) {
-  const [open, setOpen] = useState(false);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const current =
     FILTER_OPTIONS.find((f) => f.key === filter) ?? FILTER_OPTIONS[0];
 
   useEffect(() => {
-    if (!open) return;
+    if (!filterOpen) return;
     const onPointerDown = (e: MouseEvent) => {
       const target = e.target as Node;
       if (
@@ -58,22 +63,14 @@ export function DeviceSearchBar({
         triggerRef.current &&
         !triggerRef.current.contains(target)
       ) {
-        setOpen(false);
-      }
-    };
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        setOpen(false);
+        onCloseFilter();
       }
     };
     window.addEventListener("mousedown", onPointerDown);
-    window.addEventListener("keydown", onKeyDown, true);
     return () => {
       window.removeEventListener("mousedown", onPointerDown);
-      window.removeEventListener("keydown", onKeyDown, true);
     };
-  }, [open]);
+  }, [filterOpen, onCloseFilter]);
 
   return (
     <div className="relative flex h-[50px] shrink-0 items-center justify-between gap-3 border-b border-[var(--border-seam)] bg-[var(--bg-canvas)] px-4">
@@ -104,12 +101,12 @@ export function DeviceSearchBar({
         <button
           ref={triggerRef}
           type="button"
-          onClick={() => setOpen((o) => !o)}
+          onClick={onToggleFilter}
           aria-haspopup="listbox"
-          aria-expanded={open}
+          aria-expanded={filterOpen}
           className={cn(
             "flex h-[28px] cursor-pointer items-center gap-2 rounded-[7px] border border-[var(--border-control)] px-2.5 text-[12px] font-medium transition-colors",
-            open || filter !== "all"
+            filterOpen || filter !== "all"
               ? "bg-white/[0.085] text-[var(--fg-primary)]"
               : "bg-white/[0.05] text-[#d4d4d8] hover:bg-white/[0.08]",
           )}
@@ -119,13 +116,13 @@ export function DeviceSearchBar({
             size={12}
             className={cn(
               "text-[var(--fg-muted)] transition-transform duration-150",
-              open && "rotate-180",
+              filterOpen && "rotate-180",
             )}
           />
         </button>
 
         <AnimatePresence>
-          {open && (
+          {filterOpen && (
             <motion.div
               ref={menuRef}
               initial={{ opacity: 0, y: -4, scale: 0.98 }}
@@ -146,7 +143,7 @@ export function DeviceSearchBar({
                     aria-selected={active}
                     onClick={() => {
                       onFilter(opt.key);
-                      setOpen(false);
+                      onCloseFilter();
                     }}
                     className={cn(
                       "flex h-[30px] w-full cursor-pointer items-center justify-between gap-2 rounded-[7px] px-2 text-[12px] transition-colors",
@@ -379,6 +376,7 @@ function DeviceListRow({
       ref={registerRef}
       type="button"
       role="option"
+      data-device-row="true"
       aria-selected={selected}
       onClick={onSelect}
       className={cn(

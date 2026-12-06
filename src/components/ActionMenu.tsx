@@ -256,7 +256,9 @@ export function ActionMenu({
   useEffect(() => {
     if (!open) return;
     const onPointerDown = (e: MouseEvent) => {
-      if (panelRef.current && !panelRef.current.contains(e.target as Node)) {
+      const target = e.target as HTMLElement | null;
+      if (target?.closest?.('[data-actions-trigger="true"]')) return;
+      if (panelRef.current && target && !panelRef.current.contains(target)) {
         onClose();
       }
     };

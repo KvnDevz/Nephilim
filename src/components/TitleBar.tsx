@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { AnimatePresence, motion } from "motion/react";
 import {
@@ -20,6 +20,9 @@ export function TitleBar({
   adapters,
   attached,
   busy,
+  menuOpen,
+  onToggleMenu,
+  onCloseMenu,
   onPickAdapter,
   onToggleAttach,
   onRescan,
@@ -28,12 +31,13 @@ export function TitleBar({
   adapters: Adapter[];
   attached: boolean;
   busy: boolean;
+  menuOpen: boolean;
+  onToggleMenu: () => void;
+  onCloseMenu: () => void;
   onPickAdapter: (pcapName: string) => void;
   onToggleAttach: () => void;
   onRescan: () => void;
-  onResetAll?: () => void;
 }) {
-  const [menuOpen, setMenuOpen] = useState(false);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
 
@@ -50,22 +54,14 @@ export function TitleBar({
         triggerRef.current &&
         !triggerRef.current.contains(target)
       ) {
-        setMenuOpen(false);
-      }
-    };
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        setMenuOpen(false);
+        onCloseMenu();
       }
     };
     window.addEventListener("mousedown", onPointerDown);
-    window.addEventListener("keydown", onKeyDown, true);
     return () => {
       window.removeEventListener("mousedown", onPointerDown);
-      window.removeEventListener("keydown", onKeyDown, true);
     };
-  }, [menuOpen]);
+  }, [menuOpen, onCloseMenu]);
 
   return (
     <header
@@ -93,7 +89,7 @@ export function TitleBar({
         <button
           ref={triggerRef}
           type="button"
-          onClick={() => setMenuOpen((o) => !o)}
+          onClick={onToggleMenu}
           aria-haspopup="menu"
           aria-expanded={menuOpen}
           title={
@@ -164,7 +160,7 @@ export function TitleBar({
                       type="button"
                       disabled={busy}
                       onClick={() => {
-                        setMenuOpen(false);
+                        onCloseMenu();
                         onPickAdapter(a.pcap_name);
                       }}
                       className={cn(
@@ -200,7 +196,7 @@ export function TitleBar({
               type="button"
               disabled={busy || !attached}
               onClick={() => {
-                setMenuOpen(false);
+                onCloseMenu();
                 onRescan();
               }}
               className="flex h-[30px] w-full cursor-pointer items-center justify-between rounded-[7px] px-2 text-[12px] text-[#d4d4d8] transition-colors hover:bg-white/[0.06] hover:text-white disabled:cursor-not-allowed disabled:opacity-40"
@@ -221,7 +217,7 @@ export function TitleBar({
               type="button"
               disabled={busy || !activeAdapter}
               onClick={() => {
-                setMenuOpen(false);
+                onCloseMenu();
                 onToggleAttach();
               }}
               className={cn(

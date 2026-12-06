@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  nextOverlay,
   resolveKeyAction,
   type KeyEventLike,
   type ShortcutContext,
@@ -211,4 +212,30 @@ test("Escape obeys priority cascade: close_popover -> clear_search -> blur", () 
     ),
     null,
   );
+});
+
+test("Enter does not hijack focused buttons or switches, but still works on device rows", () => {
+  assert.equal(
+    resolveKeyAction(ev({ key: "Enter", targetTag: "BUTTON" }), ctx()),
+    null,
+  );
+  assert.equal(
+    resolveKeyAction(ev({ key: "Enter", targetTag: "A" }), ctx()),
+    null,
+  );
+  assert.equal(
+    resolveKeyAction(ev({ key: "Enter", targetTag: "BUTTON" }), ctx({ view: "settings" })),
+    null,
+  );
+  assert.deepEqual(
+    resolveKeyAction(ev({ key: "Enter", targetTag: "BUTTON", isDeviceRow: true }), ctx()),
+    { type: "toggle_cut" },
+  );
+});
+
+test("nextOverlay closes active overlay on same target and replaces sibling overlays cleanly", () => {
+  assert.equal(nextOverlay(null, "actions"), "actions");
+  assert.equal(nextOverlay("actions", "actions"), null);
+  assert.equal(nextOverlay("adapter", "actions"), "actions");
+  assert.equal(nextOverlay("device-filter", "adapter"), "adapter");
 });

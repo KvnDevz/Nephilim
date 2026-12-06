@@ -1,5 +1,19 @@
 export type AppView = "devices" | "traffic" | "history" | "settings";
 
+export type OverlayId =
+  | "actions"
+  | "adapter"
+  | "device-filter"
+  | "history-filter"
+  | null;
+
+export function nextOverlay(
+  current: OverlayId,
+  target: Exclude<OverlayId, null>,
+): OverlayId {
+  return current === target ? null : target;
+}
+
 export type KeyEventLike = {
   key: string;
   ctrlKey: boolean;
@@ -9,6 +23,7 @@ export type KeyEventLike = {
   targetTag: string;
   targetType?: string;
   isSearchInput?: boolean;
+  isDeviceRow?: boolean;
   hasTextSelection?: boolean;
 };
 
@@ -131,6 +146,11 @@ export function resolveKeyAction(
 
   if (ev.key === "Enter") {
     if (inNumberInput) return null;
+    const upperTag = ev.targetTag.toUpperCase();
+    const isNativeControl =
+      (upperTag === "BUTTON" || upperTag === "A") && !ev.isDeviceRow;
+    if (isNativeControl) return null;
+
     if (ctx.view === "devices") {
       if (inInput && !ev.isSearchInput) return null;
       if (!ctx.attached || !ctx.hasControllableSelection) return null;

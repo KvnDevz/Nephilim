@@ -4,6 +4,7 @@ import type { Host } from "../src/lib/ipc.ts";
 import {
   clampLag,
   clampSpeed,
+  computeFilterCounts,
   displayName,
   filterHosts,
   formatRowAccessory,
@@ -11,6 +12,8 @@ import {
   isHostAsymmetricLag,
   isHostControlled,
   isHostProtected,
+  isSliderAdjustmentKey,
+  parseLagDraft,
   resolveSelection,
 } from "../src/lib/devices.ts";
 
@@ -124,4 +127,43 @@ test("isHostAsymmetricLag and clamping helpers enforce spec bounds", () => {
   assert.equal(clampLag(-10), 0);
   assert.equal(clampLag(9999), 5000);
   assert.equal(clampLag(Number.NaN), 0);
+});
+
+test("computeFilterCounts returns all zeros when detached even with stale cached hosts", () => {
+  const hosts = [
+    makeHost({ mac: "01", online: true, speed: 50, lag_in: 150, lag_out: 150 }),
+    makeHost({ mac: "02", online: true, speed: 0, cut: true }),
+  ];
+  assert.deepEqual(computeFilterCounts(hosts, false), {
+    all: 0,
+    online: 0,
+    shaped: 0,
+    cut: 0,
+    lag: 0,
+  });
+  assert.deepEqual(computeFilterCounts(hosts, true), {
+    all: 2,
+    online: 2,
+    shaped: 2,
+    cut: 1,
+    lag: 1,
+  });
+});
+
+test("isSliderAdjustmentKey allows only range-stepping keys and ignores Tab, Enter, Escape", () => {
+  for (const k of ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "PageUp", "PageDown"]) {
+    assert.equal(isSliderAdjustmentKey(k), true);
+  }
+  for (const k of ["Tab", "Enter", "Escape", "k", " "]) {
+    assert.equal(isSliderAdjustmentKey(k), false);
+  }
+});
+
+test("parseLagDraft supports empty string edits and detects unchanged commits", () => {
+  assert.deepEqual(parseLagDraft("", 150), { value: 0, changed: true });
+  assert.deepEqual(parseLagDraft("", 0), { value: 0, changed: false });
+  assert.deepEqual(parseLagDraft("250", 150), { value: 250, changed: true });
+  assert.deepEqual(parseLagDraft("150", 150), { value: 150, changed: false });
+  assert.deepEqual(parseLagDraft("9999", 150), { value: 5000, changed: true });
+  assert.deepEqual(parseLagDraft("-20", 0), { value: 0, changed: false });
 });

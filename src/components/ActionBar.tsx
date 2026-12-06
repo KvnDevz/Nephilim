@@ -86,6 +86,7 @@ export function ActionBar({
 
         <button
           type="button"
+          data-actions-trigger="true"
           onClick={onOpenActions}
           className="flex h-[24px] cursor-pointer items-center gap-1.5 rounded-[6px] px-2 font-medium text-[var(--fg-primary)] transition-colors hover:bg-white/[0.06]"
         >

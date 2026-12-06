@@ -12,6 +12,7 @@ import { SettingsView } from "./components/SettingsView";
 import { Toasts } from "./components/Toasts";
 import { api } from "./lib/ipc";
 import {
+  computeFilterCounts,
   filterHosts,
   groupHosts,
   isHostCut,
@@ -20,7 +21,12 @@ import {
   resolveSelection,
   type FilterKey,
 } from "./lib/devices";
-import { resolveKeyAction, type AppView } from "./lib/shortcuts";
+import {
+  nextOverlay,
+  resolveKeyAction,
+  type AppView,
+  type OverlayId,
+} from "./lib/shortcuts";
 
 export function App() {
   const engine = useEngine();
@@ -31,11 +37,16 @@ export function App() {
   const [historyQuery, setHistoryQuery] = useState("");
   const [historyRefreshNonce, setHistoryRefreshNonce] = useState(0);
   const [railCollapsed, setRailCollapsed] = useState(false);
-  const [actionsOpen, setActionsOpen] = useState(false);
+  const [openOverlay, setOpenOverlay] = useState<OverlayId>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
 
   const attached = engine.status?.running ?? false;
+  const actionsOpen = openOverlay === "actions";
+  const closeOverlay = useCallback(() => setOpenOverlay(null), []);
+  const toggleOverlay = useCallback((id: Exclude<OverlayId, null>) => {
+    setOpenOverlay((cur) => nextOverlay(cur, id));
+  }, []);
 
   const visibleDevices = useMemo(
     () => filterHosts(engine.devices, deviceQuery, deviceFilter),
@@ -51,14 +62,8 @@ export function App() {
     grouped.ordered.find((d) => d.mac === effectiveSelectedMac) ?? null;
 
   const counts: Record<FilterKey, number> = useMemo(
-    () => ({
-      all: engine.devices.length,
-      online: engine.devices.filter((d) => d.online).length,
-      shaped: engine.devices.filter((d) => d.cut || d.speed < 100).length,
-      cut: engine.devices.filter((d) => d.cut || d.speed === 0).length,
-      lag: engine.devices.filter((d) => d.lag_in > 0 || d.lag_out > 0).length,
-    }),
-    [engine.devices],
+    () => computeFilterCounts(engine.devices, attached),
+    [engine.devices, attached],
   );
 
   const flash = useCallback((msg: string) => {
@@ -116,13 +121,14 @@ export function App() {
           targetTag: target?.tagName ?? "BODY",
           targetType: inputEl?.type,
           isSearchInput: inputEl?.dataset.searchInput === "true",
+          isDeviceRow: target?.dataset.deviceRow === "true",
           hasTextSelection: selectionText.length > 0,
         },
         {
           view,
           attached,
           hasControllableSelection: controllableSelected,
-          anyPopoverOpen: actionsOpen,
+          anyPopoverOpen: openOverlay !== null,
           searchHasQuery:
             view === "devices"
               ? deviceQuery.length > 0
@@ -137,11 +143,11 @@ export function App() {
 
       switch (action.type) {
         case "toggle_actions":
-          setActionsOpen((o) => !o);
+          toggleOverlay("actions");
           break;
         case "switch_view":
           setView(action.view);
-          setActionsOpen(false);
+          closeOverlay();
           break;
         case "toggle_rail":
           setRailCollapsed((c) => !c);
@@ -198,7 +204,7 @@ export function App() {
           break;
         case "escape":
           if (action.step === "close_popover") {
-            setActionsOpen(false);
+            closeOverlay();
           } else if (action.step === "clear_search") {
             if (view === "devices") setDeviceQuery("");
             else if (view === "history") setHistoryQuery("");
@@ -215,7 +221,9 @@ export function App() {
     view,
     attached,
     controllableSelected,
-    actionsOpen,
+    openOverlay,
+    closeOverlay,
+    toggleOverlay,
     deviceQuery,
     historyQuery,
     grouped.ordered,
@@ -234,6 +242,9 @@ export function App() {
         adapters={engine.adapters}
         attached={attached}
         busy={engine.busy}
+        menuOpen={openOverlay === "adapter"}
+        onToggleMenu={() => toggleOverlay("adapter")}
+        onCloseMenu={closeOverlay}
         onPickAdapter={(pcap) => void engine.attach(pcap)}
         onToggleAttach={handleToggleAttach}
         onRescan={() => {
@@ -247,7 +258,7 @@ export function App() {
           view={view}
           onView={(v) => {
             setView(v);
-            setActionsOpen(false);
+            closeOverlay();
           }}
           status={engine.status}
           attached={attached}
@@ -266,6 +277,9 @@ export function App() {
                 filter={deviceFilter}
                 onFilter={setDeviceFilter}
                 counts={counts}
+                filterOpen={openOverlay === "device-filter"}
+                onToggleFilter={() => toggleOverlay("device-filter")}
+                onCloseFilter={closeOverlay}
                 searchInputRef={searchInputRef}
               />
 
@@ -333,7 +347,7 @@ export function App() {
                         }
                     : null
                 }
-                onOpenActions={() => setActionsOpen((o) => !o)}
+                onOpenActions={() => toggleOverlay("actions")}
               />
             </>
           )}
@@ -348,7 +362,7 @@ export function App() {
                 void engine.resetAll();
                 flash("Restored all devices");
               }}
-              onOpenActions={() => setActionsOpen((o) => !o)}
+              onOpenActions={() => toggleOverlay("actions")}
             />
           )}
 
@@ -357,8 +371,11 @@ export function App() {
               query={historyQuery}
               onQuery={setHistoryQuery}
               refreshNonce={historyRefreshNonce}
+              filterOpen={openOverlay === "history-filter"}
+              onToggleFilter={() => toggleOverlay("history-filter")}
+              onCloseFilter={closeOverlay}
               searchInputRef={searchInputRef}
-              onOpenActions={() => setActionsOpen((o) => !o)}
+              onOpenActions={() => toggleOverlay("actions")}
             />
           )}
 
@@ -370,7 +387,7 @@ export function App() {
               onDefend={(v) => void engine.setDefend(v)}
               onPing={() => flash("Gateway responded")}
               onCopy={handleCopy}
-              onOpenActions={() => setActionsOpen((o) => !o)}
+              onOpenActions={() => toggleOverlay("actions")}
               busy={engine.busy}
             />
           )}
@@ -379,7 +396,7 @@ export function App() {
 
       <ActionMenu
         open={actionsOpen}
-        onClose={() => setActionsOpen(false)}
+        onClose={closeOverlay}
         view={view}
         attached={attached}
         status={engine.status}
@@ -423,7 +440,7 @@ export function App() {
         onLockNew={(v) => void engine.setLockNew(v)}
         onView={(v) => {
           setView(v);
-          setActionsOpen(false);
+          closeOverlay();
         }}
       />
 
