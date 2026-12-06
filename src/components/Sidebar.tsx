@@ -1,8 +1,8 @@
 import { useState } from "react";
 import {
-  Network,
-  Gauge,
-  History,
+  Monitor,
+  Activity,
+  Clock,
   Settings2,
   ShieldCheck,
   Lock,
@@ -11,158 +11,132 @@ import {
 } from "lucide-react";
 import { cn } from "../lib/format";
 import type { EngineStatus } from "../lib/ipc";
+import type { AppView } from "../lib/shortcuts";
 import { Toggle } from "./Toggle";
 
-export type View = "devices" | "traffic" | "history" | "settings";
+export type View = AppView;
 
 export function Sidebar({
   view,
   onView,
   status,
   attached,
+  collapsed: controlledCollapsed,
+  onToggleCollapse,
   onLockNew,
   onDefend,
 }: {
-  view: View;
-  onView: (v: View) => void;
+  view: AppView;
+  onView: (v: AppView) => void;
   status: EngineStatus | null;
   attached: boolean;
+  collapsed?: boolean;
+  onToggleCollapse?: () => void;
   onLockNew: (v: boolean) => void;
   onDefend: (v: boolean) => void;
 }) {
-  const [collapsed, setCollapsed] = useState(false);
-  const active = status?.adapter ?? null;
+  const [internalCollapsed, setInternalCollapsed] = useState(false);
+  const collapsed = controlledCollapsed ?? internalCollapsed;
+  const handleToggleCollapse =
+    onToggleCollapse ?? (() => setInternalCollapsed((c) => !c));
+
+  const defendOn = status?.defend ?? false;
+  const lockNewOn = status?.lock_new ?? false;
 
   return (
     <aside
       className={cn(
-        "flex shrink-0 flex-col bg-[#0d1017] transition-[width] duration-150 ease-[cubic-bezier(0.2,0,0,1)]",
-        collapsed ? "w-[50px]" : "w-[220px]",
+        "flex shrink-0 flex-col border-r border-[var(--border-seam)] bg-[var(--bg-rail)] transition-[width] duration-150 ease-[cubic-bezier(0.2,0,0,1)]",
+        collapsed ? "w-[52px]" : "w-[172px]",
       )}
-      style={{ borderRight: "1px solid var(--border-structural)" }}
     >
-      {/* Navigation */}
-      <nav className="flex flex-col gap-0.5 p-2" aria-label="Workspace navigation">
-        <NavItem
-          icon={Network}
-          label="Devices"
-          active={view === "devices"}
-          collapsed={collapsed}
-          onClick={() => onView("devices")}
-          badge={status?.host_count ? String(status.host_count) : undefined}
-        />
-        <NavItem
-          icon={Gauge}
-          label="Traffic"
-          active={view === "traffic"}
-          collapsed={collapsed}
-          onClick={() => onView("traffic")}
-          badge={status?.target_count ? String(status.target_count) : undefined}
-        />
-        <NavItem
-          icon={History}
-          label="History"
-          active={view === "history"}
-          collapsed={collapsed}
-          onClick={() => onView("history")}
-        />
-        <NavItem
-          icon={Settings2}
-          label="Settings"
-          active={view === "settings"}
-          collapsed={collapsed}
-          onClick={() => onView("settings")}
-        />
-      </nav>
+      <div className="flex flex-1 flex-col px-2 pt-2.5">
+        <nav className="flex flex-col gap-0.5" aria-label="Workspace navigation">
+          <NavItem
+            icon={Monitor}
+            label="Devices"
+            active={view === "devices"}
+            collapsed={collapsed}
+            onClick={() => onView("devices")}
+            badge={
+              attached && status?.host_count ? String(status.host_count) : undefined
+            }
+          />
+          <NavItem
+            icon={Activity}
+            label="Traffic"
+            active={view === "traffic"}
+            collapsed={collapsed}
+            onClick={() => onView("traffic")}
+            badge={
+              attached && status?.target_count
+                ? String(status.target_count)
+                : undefined
+            }
+          />
+          <NavItem
+            icon={Clock}
+            label="History"
+            active={view === "history"}
+            collapsed={collapsed}
+            onClick={() => onView("history")}
+          />
+          <NavItem
+            icon={Settings2}
+            label="Settings"
+            active={view === "settings"}
+            collapsed={collapsed}
+            onClick={() => onView("settings")}
+          />
+        </nav>
 
-      {/* Flush Protection Controls (no nested card) */}
-      <div
-        className="flex flex-col gap-1.5 px-3 py-3"
-        style={{ borderTop: "1px solid var(--border-structural)" }}
-      >
-        {!collapsed && (
-          <span className="px-0.5 text-[11px] font-semibold text-[#7f848e]">
-            Protection
-          </span>
-        )}
+        <div className="mx-1.5 my-2.5 h-[1px] bg-white/[0.06]" />
 
-        <ProtectionRow
-          icon={ShieldCheck}
-          label="ARP Defender"
-          checked={status?.defend ?? false}
-          onChange={onDefend}
-          collapsed={collapsed}
-          tone="green"
-        />
-        <ProtectionRow
-          icon={Lock}
-          label="Lock new hosts"
-          checked={status?.lock_new ?? false}
-          onChange={onLockNew}
-          collapsed={collapsed}
-          tone="yellow"
-        />
+        {/* Permanent 1-click protection controls (no uppercase heading bloat) */}
+        <div className="flex flex-col gap-0.5">
+          <ProtectionSwitch
+            icon={ShieldCheck}
+            label="Defender"
+            checked={defendOn}
+            onChange={onDefend}
+            collapsed={collapsed}
+            tone="live"
+          />
+          <ProtectionSwitch
+            icon={Lock}
+            label="Lock New"
+            checked={lockNewOn}
+            onChange={onLockNew}
+            collapsed={collapsed}
+            tone="warn"
+          />
+        </div>
       </div>
 
-      {/* Flush Active Adapter Summary (no nested card) */}
-      {!collapsed && (
-        <div
-          className="flex flex-col gap-1.5 px-3.5 py-3"
-          style={{ borderTop: "1px solid var(--border-structural)" }}
-        >
-          <div className="flex items-center justify-between">
-            <span className="text-[11px] font-semibold text-[#7f848e]">Interface</span>
-            <span
-              className="rounded-[3px] px-1.5 py-0.5 text-[11px] font-medium"
-              style={{
-                backgroundColor: attached ? "var(--tint-green)" : "var(--bg-recessed)",
-                color: attached ? "var(--accent-green)" : "var(--fg-muted)",
-              }}
-            >
-              {attached ? "Online" : "Detached"}
-            </span>
-          </div>
-
-          {active ? (
-            <>
-              <p
-                className="truncate text-[12px] font-medium text-[#d7dae0]"
-                title={active.description}
-              >
-                {active.description || "Ethernet / Wi-Fi"}
-              </p>
-              <div className="mt-1 space-y-1 text-[11.5px]">
-                <KV label="Host IP" value={active.ip} />
-                <KV label="Gateway" value={status?.gateway_ip || active.gateway || "—"} />
-                <KV label="Subnet" value={`${active.subnet}/${active.prefix}`} />
-                <KV label="OUI DB" value={`${(status?.oui_entries ?? 0).toLocaleString()}`} />
-              </div>
-            </>
-          ) : (
-            <p className="text-[12px] text-[#5c6370]">No active interface</p>
-          )}
-        </div>
-      )}
-
-      {/* Footer Collapse Toggle */}
-      <div
-        className="mt-auto flex items-center justify-between px-2.5 py-2"
-        style={{ borderTop: "1px solid var(--border-structural)" }}
-      >
+      {/* Minimal Footer */}
+      <div className="flex h-[36px] shrink-0 items-center justify-between border-t border-[var(--border-seam)] px-2.5 text-[11.5px] text-[var(--fg-muted)]">
         {!collapsed && (
-          <span className="num text-[11px] text-[#5c6370]">
-            {status?.self_mac || "—"}
+          <span className="flex items-center gap-1.5">
+            <span
+              className="h-[6px] w-[6px] rounded-full"
+              style={{
+                backgroundColor: attached
+                  ? "var(--accent-live)"
+                  : "var(--fg-faint)",
+              }}
+            />
+            <span>{attached ? "Online" : "Off"}</span>
           </span>
         )}
         <button
           type="button"
-          onClick={() => setCollapsed((c) => !c)}
+          onClick={handleToggleCollapse}
           className={cn(
-            "grid h-[28px] w-[28px] place-items-center rounded-[4px] text-[#7f848e] transition-colors hover:bg-[#161a24] hover:text-[#d7dae0]",
+            "grid h-[26px] w-[26px] cursor-pointer place-items-center rounded-[6px] text-[var(--fg-muted)] transition-colors hover:bg-white/[0.06] hover:text-[var(--fg-primary)]",
             collapsed && "mx-auto",
           )}
           aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
-          title={collapsed ? "Expand sidebar" : "Collapse sidebar"}
+          title={collapsed ? "Expand rail (Ctrl+B)" : "Collapse rail (Ctrl+B)"}
         >
           {collapsed ? <PanelLeftOpen size={14} /> : <PanelLeftClose size={14} />}
         </button>
@@ -179,7 +153,7 @@ function NavItem({
   onClick,
   badge,
 }: {
-  icon: typeof Network;
+  icon: typeof Monitor;
   label: string;
   active: boolean;
   collapsed: boolean;
@@ -192,25 +166,26 @@ function NavItem({
       onClick={onClick}
       title={collapsed ? label : undefined}
       className={cn(
-        "relative flex h-[32px] w-full items-center gap-2.5 rounded-[4px] px-2.5 text-left text-[12.5px] font-medium transition-colors duration-100",
+        "flex h-[32px] w-full cursor-pointer items-center gap-2 rounded-[7px] px-2.5 text-left text-[12.5px] transition-colors duration-100",
         collapsed && "justify-center px-0",
         active
-          ? "bg-[#222938] text-[#d7dae0]"
-          : "text-[#7f848e] hover:bg-[#161a24] hover:text-[#abb2bf]",
+          ? "bg-[var(--bg-active)] font-medium text-[#f5f5f7] shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]"
+          : "text-[var(--fg-muted)] hover:bg-white/[0.04] hover:text-[#d4d4d8]",
       )}
-      style={active ? { boxShadow: "inset 2px 0 0 var(--accent-blue)" } : undefined}
     >
       <Icon
-        size={15}
+        size={14}
         strokeWidth={1.8}
-        style={{ color: active ? "var(--accent-blue)" : "currentColor" }}
-        className="shrink-0"
+        className={cn(
+          "shrink-0",
+          active ? "text-[#f5f5f7]" : "text-current",
+        )}
       />
       {!collapsed && (
         <>
           <span className="truncate">{label}</span>
           {badge && (
-            <span className="num ml-auto rounded-[3px] bg-[#12151e] px-1.5 py-0.5 text-[11px] text-[#7f848e]">
+            <span className="tnum ml-auto text-[11px] text-[var(--fg-faint)]">
               {badge}
             </span>
           )}
@@ -220,7 +195,7 @@ function NavItem({
   );
 }
 
-function ProtectionRow({
+function ProtectionSwitch({
   icon: Icon,
   label,
   checked,
@@ -233,45 +208,32 @@ function ProtectionRow({
   checked: boolean;
   onChange: (v: boolean) => void;
   collapsed: boolean;
-  tone: "green" | "yellow";
+  tone: "live" | "warn";
 }) {
-  const activeColor = tone === "green" ? "var(--accent-green)" : "var(--accent-yellow)";
+  const activeColor =
+    tone === "live" ? "var(--accent-live-soft)" : "var(--accent-warn-soft)";
 
   if (collapsed) {
     return (
       <button
         type="button"
         onClick={() => onChange(!checked)}
-        title={label}
-        aria-label={label}
-        className="grid h-[30px] w-full place-items-center rounded-[4px] transition-colors hover:bg-[#161a24]"
+        title={`${label}: ${checked ? "ON" : "OFF"}`}
+        aria-label={`${label}: ${checked ? "ON" : "OFF"}`}
+        className="grid h-[32px] w-full cursor-pointer place-items-center rounded-[7px] transition-colors hover:bg-white/[0.05]"
         style={{ color: checked ? activeColor : "var(--fg-muted)" }}
       >
-        <Icon size={15} />
+        <Icon size={14} strokeWidth={1.8} />
       </button>
     );
   }
 
   return (
-    <div className="flex h-[28px] items-center justify-between gap-2">
-      <div className="flex min-w-0 items-center gap-2">
-        <Icon
-          size={14}
-          style={{ color: checked ? activeColor : "var(--fg-secondary)" }}
-          className="shrink-0"
-        />
-        <span className="truncate text-[12px] text-[#abb2bf]">{label}</span>
-      </div>
+    <div className="flex h-[30px] items-center justify-between gap-2 px-2.5">
+      <span className="truncate text-[12px] text-[var(--fg-secondary)]">
+        {label}
+      </span>
       <Toggle checked={checked} onChange={onChange} label={label} tone={tone} />
-    </div>
-  );
-}
-
-function KV({ label, value }: { label: string; value: string }) {
-  return (
-    <div className="flex items-baseline justify-between gap-2">
-      <span className="text-[#7f848e]">{label}</span>
-      <span className="num truncate text-[#abb2bf]">{value}</span>
     </div>
   );
 }

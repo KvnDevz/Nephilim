@@ -1,24 +1,26 @@
 import { cn } from "../lib/format";
 
+export type ToggleTone = "live" | "warn" | "danger" | "green" | "yellow";
+
 export function Toggle({
   checked,
   onChange,
   disabled,
   label,
-  tone = "blue",
+  tone = "live",
 }: {
   checked: boolean;
   onChange: (next: boolean) => void;
   disabled?: boolean;
   label: string;
-  tone?: "blue" | "green" | "yellow" | "red";
+  tone?: ToggleTone;
 }) {
-  const trackColor = {
-    blue: "var(--accent-blue)",
-    green: "var(--accent-green)",
-    yellow: "var(--accent-yellow)",
-    red: "var(--accent-red)",
-  }[tone];
+  const trackColor =
+    tone === "warn" || tone === "yellow"
+      ? "var(--accent-warn)"
+      : tone === "danger"
+        ? "var(--accent-danger)"
+        : "var(--accent-live)";
 
   return (
     <button
@@ -29,19 +31,18 @@ export function Toggle({
       disabled={disabled}
       onClick={() => onChange(!checked)}
       className={cn(
-        "no-drag relative h-[18px] w-[34px] shrink-0 rounded-full transition-colors duration-150 outline-none",
+        "no-drag relative h-[15px] w-[26px] shrink-0 rounded-full transition-colors duration-150 outline-none",
         disabled ? "cursor-not-allowed opacity-40" : "cursor-pointer",
       )}
       style={{
-        backgroundColor: checked ? trackColor : "var(--bg-recessed)",
+        backgroundColor: checked ? trackColor : "rgba(255, 255, 255, 0.12)",
       }}
     >
       <span
-        className="absolute top-[2px] block h-[14px] w-[14px] rounded-full transition-transform duration-150 ease-[cubic-bezier(0.2,0,0,1)]"
+        className="absolute top-[2px] left-0 block h-[11px] w-[11px] rounded-full bg-white transition-transform duration-150 ease-[cubic-bezier(0.2,0,0,1)]"
         style={{
-          transform: checked ? "translateX(18px)" : "translateX(2px)",
-          backgroundColor: checked ? "#0d1017" : "var(--fg-secondary)",
-          boxShadow: "0 1px 2px rgba(0, 0, 0, 0.35)",
+          transform: checked ? "translateX(13px)" : "translateX(2px)",
+          boxShadow: "0 1px 2px rgba(0, 0, 0, 0.45)",
         }}
       />
     </button>

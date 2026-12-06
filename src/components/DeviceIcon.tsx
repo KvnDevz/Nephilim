@@ -1,4 +1,11 @@
-import { Router, Smartphone, Laptop, Cpu, HardDrive, Monitor } from "lucide-react";
+import {
+  Router,
+  Smartphone,
+  Laptop,
+  Cpu,
+  HardDrive,
+  Monitor,
+} from "lucide-react";
 import type { Host } from "../lib/ipc";
 
 const ICONS = {
@@ -10,30 +17,42 @@ const ICONS = {
   self: Monitor,
 } as const;
 
+export type DeviceIconTone =
+  | "default"
+  | "bright"
+  | "warn"
+  | "danger"
+  | "muted"
+  | "normal"
+  | "blue"
+  | "cyan";
+
 export function DeviceIcon({
   kind,
-  tone = "normal",
-  size = 15,
+  tone = "default",
+  size = 16,
 }: {
   kind: Host["kind"] | "self";
-  tone?: "normal" | "blue" | "cyan" | "warn" | "danger" | "muted";
+  tone?: DeviceIconTone;
   size?: number;
 }) {
   const Icon = ICONS[kind] ?? HardDrive;
-  const colorMap = {
-    normal: "var(--fg-primary)",
-    blue: "var(--accent-blue)",
-    cyan: "var(--accent-cyan)",
-    warn: "var(--accent-yellow)",
-    danger: "var(--accent-red)",
-    muted: "var(--fg-muted)",
-  } as const;
+  const color =
+    tone === "bright"
+      ? "var(--fg-primary)"
+      : tone === "warn"
+        ? "var(--accent-warn-soft)"
+        : tone === "danger"
+          ? "var(--accent-danger-soft)"
+          : tone === "muted"
+            ? "var(--fg-faint)"
+            : "var(--fg-secondary)";
 
   return (
     <Icon
       size={size}
       strokeWidth={1.75}
-      style={{ color: colorMap[tone] }}
+      style={{ color }}
       className="shrink-0 transition-colors duration-150"
       aria-hidden
     />
