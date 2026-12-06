@@ -34,3 +34,7 @@ Thumbs.db
 *.njsproj
 *.sln
 *.sw?
+
+# Local worktrees & superpowers artifacts
+.worktrees/
+.superpowers/
