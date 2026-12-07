@@ -88,7 +88,7 @@ fn run(out: &mut Out) {
     let host_count = 1u32 << host_bits;
     let network = u32::from(self_ip) & !(host_count - 1);
     let mut sent = 0;
-    for host in 1..host_count {
+    for host in 1..host_count.saturating_sub(1) {
         let ip = Ipv4Addr::from(network | host);
         if ip == self_ip {
             continue;
@@ -99,7 +99,7 @@ fn run(out: &mut Out) {
     }
     out.line(&format!("ARP requests sent: {sent}"));
 
-    let _ = cap.send(&net::mdns_query(self_mac));
+    let _ = cap.send(&net::mdns_query(self_mac, self_ip));
     for host in [1u32, 2, 254] {
         let _ = cap.send(&net::netbios_query(self_mac, self_ip, Ipv4Addr::from(network | host), "*"));
     }

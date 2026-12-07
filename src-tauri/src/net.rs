@@ -605,6 +605,7 @@ pub fn netbios_query_to(
 }
 
 /// NetBIOS node status query (UDP/137) using broadcast L2 destination.
+#[allow(dead_code)]
 pub fn netbios_query(src_mac: Mac, src_ip: Ipv4Addr, dst_ip: Ipv4Addr, name: &str) -> Vec<u8> {
     netbios_query_to(src_mac, BROADCAST_MAC, src_ip, dst_ip, name)
 }

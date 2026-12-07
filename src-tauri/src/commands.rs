@@ -76,8 +76,7 @@ pub fn set_lock_new(state: State<'_, AppState>, enabled: bool) -> Res<()> {
 
 #[tauri::command]
 pub fn set_defend(state: State<'_, AppState>, enabled: bool) -> Res<()> {
-    state.engine.set_defend(enabled);
-    Ok(())
+    state.engine.set_defend(enabled)
 }
 
 #[tauri::command]

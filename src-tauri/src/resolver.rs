@@ -118,6 +118,7 @@ fn configured_servers() -> Vec<Ipv4Addr> {
 /// Resolves many addresses at once, trying each server in turn and stopping at
 /// the first that answers. Returns only the addresses that produced a name;
 /// anything unanswered is simply absent from the map.
+#[allow(dead_code)]
 pub fn resolve_many(ips: &[Ipv4Addr], servers: &[Ipv4Addr]) -> HashMap<Ipv4Addr, String> {
     let never = AtomicBool::new(false);
     resolve_many_cancellable(ips, servers, &never)

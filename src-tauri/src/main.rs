@@ -18,8 +18,17 @@ fn main() {
     let engine = Engine::new();
     let setup_engine = Arc::clone(&engine);
     let close_engine = Arc::clone(&engine);
+    let exit_engine = Arc::clone(&engine);
+    let panic_engine = Arc::clone(&engine);
 
-    tauri::Builder::default()
+    // Ensure unexpected panics also restore LAN neighbor tables before exiting.
+    let prev_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        panic_engine.detach();
+        prev_hook(info);
+    }));
+
+    let app = tauri::Builder::default()
         .manage(AppState {
             engine: Arc::clone(&engine),
         })
@@ -47,10 +56,16 @@ fn main() {
         })
         .on_window_event(move |_window, event| {
             if let tauri::WindowEvent::CloseRequested { .. } = event {
-                // Never leave a poisoned network behind.
+                // Never leave managed hosts with stale gateway routes.
                 close_engine.detach();
             }
         })
-        .run(tauri::generate_context!())
-        .expect("error while running Nephilim");
+        .build(tauri::generate_context!())
+        .expect("error while building Nephilim");
+
+    app.run(move |_app_handle, event| {
+        if let tauri::RunEvent::Exit = event {
+            exit_engine.detach();
+        }
+    });
 }
