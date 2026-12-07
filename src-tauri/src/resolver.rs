@@ -11,13 +11,23 @@
 //! PTR costs a few hundred milliseconds once per address, never a stall.
 
 use std::collections::HashMap;
-use std::net::{Ipv4Addr, ToSocketAddrs, UdpSocket};
-use std::sync::mpsc;
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
+use std::os::windows::process::CommandExt;
+use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
+use std::sync::{mpsc, Arc};
 use std::thread;
 use std::time::{Duration, Instant};
 
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const QUERY_TIMEOUT: Duration = Duration::from_millis(700);
+const RECV_SLICE: Duration = Duration::from_millis(100);
 const MAX_PARALLEL: usize = 32;
+
+static NEXT_TX_ID: AtomicU16 = AtomicU16::new(0x4a3b);
+
+pub(crate) fn next_tx_id() -> u16 {
+    NEXT_TX_ID.fetch_add(1, Ordering::Relaxed)
+}
 
 /// DNS servers worth asking, best first.
 ///
@@ -40,46 +50,90 @@ pub fn system_servers(gateway: Ipv4Addr) -> Vec<Ipv4Addr> {
     servers
 }
 
-/// IPv4 addresses from `ipconfig /all`'s `DNS Servers` blocks, in order.
-fn configured_servers() -> Vec<Ipv4Addr> {
+/// Parses IPv4 addresses from `ipconfig /all`'s `DNS Servers` blocks, in order.
+///
+/// Handles both the inline value on the `DNS Servers . . . : <ip>` line and
+/// indented continuation lines, even when IPv6 addresses precede IPv4 entries.
+pub(crate) fn parse_ipconfig_dns(text: &str) -> Vec<Ipv4Addr> {
     let mut servers = Vec::new();
+    let mut in_dns = false;
 
-    let out = std::process::Command::new("ipconfig")
-        .arg("/all")
-        .output();
-    if let Ok(out) = out {
-        let text = String::from_utf8_lossy(&out.stdout);
-        let mut in_dns = false;
-        for line in text.lines() {
-            if line.contains("DNS Servers") {
-                in_dns = true;
-            } else if in_dns {
-                // Continuation lines are indented and hold only an address.
-                let trimmed = line.trim();
-                let is_addr = trimmed.parse::<Ipv4Addr>().is_ok();
-                if !is_addr {
-                    in_dns = false;
-                    continue;
-                }
-            }
-            if in_dns {
-                if let Ok(ip) = line.trim().parse::<Ipv4Addr>() {
-                    if !ip.is_loopback() && !servers.contains(&ip) {
+    for line in text.lines() {
+        if line.contains("DNS Servers") {
+            in_dns = true;
+            if let Some((_, rhs)) = line.split_once(':') {
+                let candidate = rhs.trim();
+                if let Ok(ip) = candidate.parse::<Ipv4Addr>() {
+                    if !ip.is_loopback() && !ip.is_unspecified() && !servers.contains(&ip) {
                         servers.push(ip);
                     }
                 }
             }
+            continue;
+        }
+
+        if !in_dns {
+            continue;
+        }
+
+        let trimmed = line.trim();
+        if trimmed.is_empty() || !line.starts_with(char::is_whitespace) {
+            in_dns = false;
+            continue;
+        }
+        if let Ok(ip) = trimmed.parse::<Ipv4Addr>() {
+            if !ip.is_loopback() && !ip.is_unspecified() && !servers.contains(&ip) {
+                servers.push(ip);
+            }
+        } else if trimmed
+            .split('%')
+            .next()
+            .and_then(|s| s.parse::<Ipv6Addr>().ok())
+            .is_some()
+        {
+            // Keep reading subsequent lines when an IPv6 DNS server appears before IPv4.
+            continue;
+        } else {
+            in_dns = false;
         }
     }
 
     servers
 }
 
+/// IPv4 addresses from `ipconfig /all`'s `DNS Servers` blocks, in order.
+fn configured_servers() -> Vec<Ipv4Addr> {
+    let out = std::process::Command::new("ipconfig")
+        .arg("/all")
+        .creation_flags(CREATE_NO_WINDOW)
+        .output();
+    if let Ok(out) = out {
+        let text = String::from_utf8_lossy(&out.stdout);
+        parse_ipconfig_dns(&text)
+    } else {
+        Vec::new()
+    }
+}
+
 /// Resolves many addresses at once, trying each server in turn and stopping at
 /// the first that answers. Returns only the addresses that produced a name;
 /// anything unanswered is simply absent from the map.
 pub fn resolve_many(ips: &[Ipv4Addr], servers: &[Ipv4Addr]) -> HashMap<Ipv4Addr, String> {
-    let servers: Vec<std::net::SocketAddr> = servers
+    let never = AtomicBool::new(false);
+    resolve_many_cancellable(ips, servers, &never)
+}
+
+/// Cancellable variant of [`resolve_many`] so detaching a session aborts any
+/// in-flight DNS sweep promptly instead of blocking shutdown.
+pub fn resolve_many_cancellable(
+    ips: &[Ipv4Addr],
+    servers: &[Ipv4Addr],
+    cancel: &AtomicBool,
+) -> HashMap<Ipv4Addr, String> {
+    if cancel.load(Ordering::Relaxed) {
+        return HashMap::new();
+    }
+    let servers: Vec<SocketAddr> = servers
         .iter()
         .copied()
         .filter(|s| !s.is_unspecified())
@@ -102,14 +156,23 @@ pub fn resolve_many(ips: &[Ipv4Addr], servers: &[Ipv4Addr]) -> HashMap<Ipv4Addr,
     };
 
     let mut results = HashMap::new();
+    let cancel_arc = Arc::new(AtomicBool::new(cancel.load(Ordering::Relaxed)));
     for batch in batches {
+        if cancel.load(Ordering::Relaxed) {
+            cancel_arc.store(true, Ordering::Relaxed);
+            break;
+        }
         let mut handles = Vec::new();
         for ip in batch {
             let tx = tx.clone();
             let servers = servers.clone();
+            let flag = Arc::clone(&cancel_arc);
             handles.push(thread::spawn(move || {
                 for server in servers {
-                    if let Some(name) = query_ptr(ip, server) {
+                    if flag.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    if let Some(name) = query_ptr_cancellable(ip, server, &flag) {
                         let _ = tx.send((ip, name));
                         return;
                     }
@@ -117,6 +180,14 @@ pub fn resolve_many(ips: &[Ipv4Addr], servers: &[Ipv4Addr]) -> HashMap<Ipv4Addr,
             }));
         }
         for h in handles {
+            // Propagate external cancellation while waiting on batch workers.
+            while !h.is_finished() {
+                if cancel.load(Ordering::Relaxed) {
+                    cancel_arc.store(true, Ordering::Relaxed);
+                    break;
+                }
+                thread::sleep(Duration::from_millis(15));
+            }
             let _ = h.join();
         }
 
@@ -128,23 +199,33 @@ pub fn resolve_many(ips: &[Ipv4Addr], servers: &[Ipv4Addr]) -> HashMap<Ipv4Addr,
     results
 }
 
-fn socket_target(server: Ipv4Addr) -> std::net::SocketAddr {
-    (server, 53)
-        .to_socket_addrs()
-        .ok()
-        .and_then(|mut it| it.next())
-        .unwrap_or_else(|| std::net::SocketAddr::from(([8, 8, 8, 8], 53)))
+fn socket_target(server: Ipv4Addr) -> SocketAddr {
+    SocketAddr::from((server, 53))
 }
 
 /// Sends one PTR query over UDP and parses the answer.
-fn query_ptr(ip: Ipv4Addr, server: std::net::SocketAddr) -> Option<String> {
-    let bind: std::net::SocketAddr = if server.is_ipv4() {
-        "0.0.0.0:0".parse().ok()?
+#[cfg_attr(not(test), allow(dead_code))]
+fn query_ptr(ip: Ipv4Addr, server: SocketAddr) -> Option<String> {
+    let never = AtomicBool::new(false);
+    query_ptr_cancellable(ip, server, &never)
+}
+
+fn query_ptr_cancellable(
+    ip: Ipv4Addr,
+    server: SocketAddr,
+    cancel: &AtomicBool,
+) -> Option<String> {
+    if cancel.load(Ordering::Relaxed) {
+        return None;
+    }
+    let bind: SocketAddr = if server.is_ipv4() {
+        SocketAddr::from(([0, 0, 0, 0], 0))
     } else {
         "[::]:0".parse().ok()?
     };
     let sock = UdpSocket::bind(bind).ok()?;
-    sock.set_read_timeout(Some(QUERY_TIMEOUT)).ok()?;
+    sock.set_read_timeout(Some(RECV_SLICE.min(QUERY_TIMEOUT)))
+        .ok()?;
 
     let qname = format!(
         "{}.{}.{}.{}.in-addr.arpa",
@@ -155,7 +236,7 @@ fn query_ptr(ip: Ipv4Addr, server: std::net::SocketAddr) -> Option<String> {
     );
 
     let mut query = Vec::new();
-    let id: u16 = 0x4a3b;
+    let id = next_tx_id();
     query.extend_from_slice(&id.to_be_bytes());
     query.extend_from_slice(&0x0100u16.to_be_bytes()); // recursion desired
     query.extend_from_slice(&1u16.to_be_bytes()); // QDCOUNT
@@ -175,15 +256,28 @@ fn query_ptr(ip: Ipv4Addr, server: std::net::SocketAddr) -> Option<String> {
     let mut buf = [0u8; 1024];
     let deadline = Instant::now() + QUERY_TIMEOUT;
     loop {
+        if cancel.load(Ordering::Relaxed) {
+            return None;
+        }
         let remaining = deadline.checked_duration_since(Instant::now())?;
-        sock.set_read_timeout(Some(remaining)).ok()?;
-        let (len, from) = sock.recv_from(&mut buf).ok()?;
-        // An unrelated datagram on the same socket does not end the wait, but
-        // any answer to our question does -- including NXDOMAIN. Waiting out
-        // the timeout on a "no such name" reply would just delay the next
-        // server in the list.
-        if from == server && matching_response(&buf[..len], id) {
-            return parse_ptr_response(&buf[..len], id);
+        sock.set_read_timeout(Some(remaining.min(RECV_SLICE)))
+            .ok()?;
+        match sock.recv_from(&mut buf) {
+            Ok((len, from)) => {
+                // An unrelated datagram on the same socket does not end the wait, but
+                // any answer to our question does -- including NXDOMAIN. Waiting out
+                // the timeout on a "no such name" reply would just delay the next
+                // server in the list.
+                if from == server && matching_response(&buf[..len], id) {
+                    return parse_ptr_response(&buf[..len], id);
+                }
+            }
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) => {}
+            Err(_) => return None,
         }
         if Instant::now() >= deadline {
             return None;
@@ -259,7 +353,11 @@ fn skip_name(p: &[u8], mut i: usize) -> Option<usize> {
             return Some(i + 1);
         }
         if l & 0xc0 == 0xc0 {
-            return Some(i + 2);
+            let next = i.checked_add(2)?;
+            return (next <= p.len()).then_some(next);
+        }
+        if l & 0xc0 != 0 {
+            return None;
         }
         i = i.checked_add(1 + l)?;
     }
@@ -294,6 +392,9 @@ fn read_name(p: &[u8], mut i: usize) -> Option<(String, usize)> {
                 return None;
             }
             continue;
+        }
+        if l & 0xc0 != 0 {
+            return None;
         }
         if i + 1 + l > p.len() {
             return None;
@@ -462,5 +563,58 @@ mod tests {
                 println!("  IP: {} -> Name: '{}', Brand: {:?}", ip, name, brand);
             }
         }
+    }
+
+    #[test]
+    fn parse_ipconfig_dns_reads_inline_and_continuation_after_ipv6() {
+        let sample = "\
+Wireless LAN adapter Wi-Fi:
+   DNS Servers . . . . . . . . . . . : fe80::1%17
+                                       192.168.1.1
+                                       1.1.1.1
+   NetBIOS over Tcpip. . . . . . . . : Enabled
+
+Ethernet adapter Ethernet:
+   DNS Servers . . . . . . . . . . . : 10.0.0.1
+                                       127.0.0.1
+                                       8.8.8.8
+                                       192.168.1.1
+   Connection-specific DNS Suffix  . : home.arpa
+";
+        let got = parse_ipconfig_dns(sample);
+        assert_eq!(
+            got,
+            vec![
+                Ipv4Addr::new(192, 168, 1, 1),
+                Ipv4Addr::new(1, 1, 1, 1),
+                Ipv4Addr::new(10, 0, 0, 1),
+                Ipv4Addr::new(8, 8, 8, 8),
+            ]
+        );
+    }
+
+    #[test]
+    fn resolve_many_cancellable_aborts_immediately_when_cancelled() {
+        use std::sync::atomic::AtomicBool;
+        // Bind a silent blackhole UDP socket that never responds.
+        let blackhole = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let addr = blackhole.local_addr().unwrap();
+        let cancel = AtomicBool::new(true);
+
+        let started = Instant::now();
+        let out = resolve_many_cancellable(
+            &[Ipv4Addr::new(192, 168, 1, 50)],
+            &[addr.ip().to_string().parse().unwrap()],
+            &cancel,
+        );
+        assert!(out.is_empty());
+        assert!(started.elapsed() < Duration::from_millis(100));
+    }
+
+    #[test]
+    fn transaction_ids_increment() {
+        let a = next_tx_id();
+        let b = next_tx_id();
+        assert_ne!(a, b);
     }
 }

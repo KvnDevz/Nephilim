@@ -6,17 +6,21 @@
 
 #![allow(dead_code)]
 
+use std::collections::HashSet;
 use std::ffi::{c_char, c_int, c_ulong};
 use std::net::Ipv4Addr;
 use std::os::windows::process::CommandExt;
 use std::process::Command;
 
-use crate::net::{mac_to_string, Mac};
+use crate::net::{mac_to_string, Mac, BROADCAST_MAC};
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const MAX_ADAPTER_NAME: usize = 256;
 const MAX_ADAPTER_DESCRIPTION: usize = 128;
 const MAX_ADAPTER_ADDRESS: usize = 8;
+const DEFAULT_LINK_SPEED_BPS: u64 = 100_000_000;
+const MIN_LINK_SPEED_BPS: u64 = 10_000_000;
+const MAX_LINK_SPEED_BPS: u64 = 10_000_000_000;
 
 #[repr(C)]
 struct IpAddrString {
@@ -48,9 +52,60 @@ struct IpAdapterInfo {
     lease_expires: c_ulong,
 }
 
+#[repr(C)]
+struct MibIfRow {
+    name: [u16; 256],
+    index: c_ulong,
+    type_: c_ulong,
+    mtu: c_ulong,
+    speed: c_ulong,
+    phys_addr_len: c_ulong,
+    phys_addr: [u8; 8],
+    admin_status: c_ulong,
+    oper_status: c_ulong,
+    last_change: c_ulong,
+    in_octets: c_ulong,
+    in_ucast_pkts: c_ulong,
+    in_nucast_pkts: c_ulong,
+    in_discards: c_ulong,
+    in_errors: c_ulong,
+    in_unknown_protos: c_ulong,
+    out_octets: c_ulong,
+    out_ucast_pkts: c_ulong,
+    out_nucast_pkts: c_ulong,
+    out_discards: c_ulong,
+    out_errors: c_ulong,
+    out_qlen: c_ulong,
+    descr_len: c_ulong,
+    descr: [u8; 256],
+}
+
 #[link(name = "iphlpapi")]
 extern "system" {
     fn GetAdaptersInfo(adapter_info: *mut u8, size: *mut c_ulong) -> c_ulong;
+    fn GetIfEntry(if_row: *mut MibIfRow) -> c_ulong;
+}
+
+pub(crate) fn clamp_link_speed_bps(raw: u64) -> u64 {
+    if raw == 0 {
+        DEFAULT_LINK_SPEED_BPS
+    } else {
+        raw.clamp(MIN_LINK_SPEED_BPS, MAX_LINK_SPEED_BPS)
+    }
+}
+
+fn query_link_speed_bps(if_index: u32) -> u64 {
+    if if_index == 0 {
+        return DEFAULT_LINK_SPEED_BPS;
+    }
+    let mut row: MibIfRow = unsafe { std::mem::zeroed() };
+    row.index = if_index as c_ulong;
+    let rc = unsafe { GetIfEntry(&mut row) };
+    if rc == 0 {
+        clamp_link_speed_bps(row.speed as u64)
+    } else {
+        DEFAULT_LINK_SPEED_BPS
+    }
 }
 
 fn cstr_to_string(buf: &[c_char]) -> String {
@@ -90,6 +145,12 @@ pub struct Adapter {
     pub subnet: String,
     pub gateway: String,
     pub mac: String,
+    /// Win32 IP Helper interface index (kept internal so frontend IPC stays unchanged).
+    #[serde(skip)]
+    pub if_index: u32,
+    /// Detected NIC link speed in bits/sec (kept internal so frontend IPC stays unchanged).
+    #[serde(skip)]
+    pub link_speed_bps: u64,
 }
 
 /// Derive the network address from an IP and prefix length.
@@ -122,15 +183,17 @@ fn match_pcap_name(guid: &str, pcap_devices: &[(String, String)]) -> String {
 
 /// Enumerates every IPv4-capable adapter and pairs it with its Npcap device.
 pub fn enumerate(pcap_devices: &[(String, String)]) -> Vec<Adapter> {
-    let mut buf = vec![0u8; 64 * 1024];
-    let mut size = buf.len() as c_ulong;
+    // 8-byte aligned backing buffer so casting to `*const IpAdapterInfo` is always aligned.
+    let mut buf = vec![0u64; (64 * 1024) / 8];
+    let mut size = (buf.len() * std::mem::size_of::<u64>()) as c_ulong;
 
-    let rc = unsafe { GetAdaptersInfo(buf.as_mut_ptr(), &mut size) };
+    let rc = unsafe { GetAdaptersInfo(buf.as_mut_ptr() as *mut u8, &mut size) };
     if rc == 111 {
         // ERROR_BUFFER_OVERFLOW: the required size is now in `size`.
-        buf = vec![0u8; size as usize];
-        let mut size2 = buf.len() as c_ulong;
-        if unsafe { GetAdaptersInfo(buf.as_mut_ptr(), &mut size2) } != 0 {
+        let words = (size as usize).div_ceil(std::mem::size_of::<u64>()).max(1);
+        buf = vec![0u64; words];
+        let mut size2 = (buf.len() * std::mem::size_of::<u64>()) as c_ulong;
+        if unsafe { GetAdaptersInfo(buf.as_mut_ptr() as *mut u8, &mut size2) } != 0 {
             return Vec::new();
         }
     } else if rc != 0 {
@@ -176,6 +239,8 @@ pub fn enumerate(pcap_devices: &[(String, String)]) -> Vec<Adapter> {
         if let Some((v4, prefix)) = ip {
             let guid = cstr_to_string(&info.adapter_name);
             let description = cstr_to_string(&info.description);
+            let if_index = info.index as u32;
+            let link_speed_bps = query_link_speed_bps(if_index);
 
             let pcap_name = match_pcap_name(&guid, pcap_devices);
 
@@ -188,6 +253,8 @@ pub fn enumerate(pcap_devices: &[(String, String)]) -> Vec<Adapter> {
                 subnet: network_of(v4, prefix).to_string(),
                 gateway: gateway.to_string(),
                 mac: mac_to_string(&mac),
+                if_index,
+                link_speed_bps,
             });
         }
 
@@ -203,8 +270,37 @@ pub fn enumerate(pcap_devices: &[(String, String)]) -> Vec<Adapter> {
         };
         key(a).cmp(&key(b))
     });
-    out.dedup_by(|a, b| a.pcap_name == b.pcap_name && !a.pcap_name.is_empty());
+    let mut seen_pcap = HashSet::new();
+    out.retain(|a| a.pcap_name.is_empty() || seen_pcap.insert(a.pcap_name.clone()));
     out
+}
+
+/// Extracts the exact MAC for `ip` from `arp -a` output.
+///
+/// Matches the entire first whitespace-separated token so `"192.168.1.1"`
+/// never accidentally matches `"192.168.1.10"`.
+pub(crate) fn parse_arp_output(text: &str, ip: &str) -> Option<Mac> {
+    let target = ip.trim();
+    if target.is_empty() {
+        return None;
+    }
+    for line in text.lines() {
+        let mut tokens = line.split_whitespace();
+        let Some(first) = tokens.next() else {
+            continue;
+        };
+        if first != target {
+            continue;
+        }
+        for token in tokens {
+            if let Some(m) = crate::net::parse_mac(token) {
+                if !m.iter().all(|b| *b == 0) && m != BROADCAST_MAC {
+                    return Some(m);
+                }
+            }
+        }
+    }
+    None
 }
 
 /// Resolves a MAC for `ip` through the OS neighbour cache.
@@ -215,20 +311,32 @@ pub fn arp_lookup(ip: &str) -> Option<Mac> {
         .output()
         .ok()?;
     let text = String::from_utf8_lossy(&out.stdout);
-    for line in text.lines() {
-        let line = line.trim();
-        if !line.starts_with(ip) {
-            continue;
-        }
-        for token in line.split_whitespace() {
-            if let Some(m) = crate::net::parse_mac(token) {
-                if !m.iter().all(|b| *b == 0) {
-                    return Some(m);
-                }
-            }
-        }
+    parse_arp_output(&text, ip)
+}
+
+/// Validates and converts any MAC string into Windows hyphenated form (`aa-bb-cc-dd-ee-ff`).
+pub(crate) fn format_windows_mac(mac: &str) -> Result<String, String> {
+    let parsed = crate::net::parse_mac(mac)
+        .ok_or_else(|| format!("Invalid MAC address: {mac}"))?;
+    if parsed.iter().all(|b| *b == 0) || parsed == BROADCAST_MAC {
+        return Err(format!("Cannot pin non-unicast MAC address: {mac}"));
     }
-    None
+    Ok(format!(
+        "{:02x}-{:02x}-{:02x}-{:02x}-{:02x}-{:02x}",
+        parsed[0], parsed[1], parsed[2], parsed[3], parsed[4], parsed[5]
+    ))
+}
+
+fn command_error(out: &std::process::Output) -> String {
+    let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+    let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if !err.is_empty() {
+        err
+    } else if !stdout.is_empty() {
+        stdout
+    } else {
+        format!("exit code {:?}", out.status.code())
+    }
 }
 
 /// Reads the gateway MAC from the OS neighbour cache.
@@ -246,33 +354,112 @@ pub fn resolve_mac_via_ping(ip: &str) -> Option<Mac> {
 }
 
 /// Pins `ip -> mac` as a static ARP entry, as Nephilim's Defender does.
-pub fn set_static_neighbor(ip: &str, mac: &str) -> Result<(), String> {
+///
+/// Uses `netsh interface ipv4 set neighbors <if_index> <ip> <hyphen-mac> store=active`
+/// because `arp -s` rejects colon-separated MACs and fails with Access Denied on
+/// modern Windows versions.
+pub fn set_static_neighbor(if_index: u32, ip: &str, mac: &str) -> Result<(), String> {
+    let parsed_ip = ip
+        .trim()
+        .parse::<Ipv4Addr>()
+        .map_err(|_| format!("Invalid IPv4 address: {ip}"))?;
+    if parsed_ip.is_unspecified() {
+        return Err("Cannot pin unspecified gateway address".into());
+    }
+    let win_mac = format_windows_mac(mac)?;
+    let ip_str = parsed_ip.to_string();
+
+    if if_index != 0 {
+        let idx = if_index.to_string();
+        let out = Command::new("netsh")
+            .args([
+                "interface",
+                "ipv4",
+                "set",
+                "neighbors",
+                &idx,
+                &ip_str,
+                &win_mac,
+                "store=active",
+            ])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .map_err(|e| format!("Failed to run netsh: {e}"))?;
+        if out.status.success() {
+            return Ok(());
+        }
+        return Err(format!(
+            "Failed to pin gateway ARP entry (run as Administrator): {}",
+            command_error(&out)
+        ));
+    }
+
     let out = Command::new("arp")
-        .args(["-s", ip, mac])
+        .args(["-s", &ip_str, &win_mac])
         .creation_flags(CREATE_NO_WINDOW)
         .output()
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| format!("Failed to run arp: {e}"))?;
 
     if out.status.success() {
         Ok(())
     } else {
-        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        Err(if err.is_empty() { stdout } else { err })
+        Err(format!(
+            "Failed to pin gateway ARP entry: {}",
+            command_error(&out)
+        ))
     }
 }
 
 /// Removes a static entry previously pinned by Defender.
-pub fn clear_static_neighbor(ip: &str) -> Result<(), String> {
+pub fn clear_static_neighbor(if_index: u32, ip: &str) -> Result<(), String> {
+    let parsed_ip = ip
+        .trim()
+        .parse::<Ipv4Addr>()
+        .map_err(|_| format!("Invalid IPv4 address: {ip}"))?;
+    if parsed_ip.is_unspecified() {
+        return Ok(());
+    }
+    let ip_str = parsed_ip.to_string();
+
+    if if_index != 0 {
+        let idx = if_index.to_string();
+        let out = Command::new("netsh")
+            .args([
+                "interface",
+                "ipv4",
+                "delete",
+                "neighbors",
+                &idx,
+                &ip_str,
+                "store=active",
+            ])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .map_err(|e| format!("Failed to run netsh: {e}"))?;
+        if out.status.success() {
+            return Ok(());
+        }
+        // Fallback to `arp -d` in case entry was added dynamically or via legacy path.
+        let fallback = Command::new("arp")
+            .args(["-d", &ip_str])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .map_err(|e| format!("Failed to run arp: {e}"))?;
+        if fallback.status.success() {
+            return Ok(());
+        }
+        return Err(command_error(&out));
+    }
+
     let out = Command::new("arp")
-        .args(["-d", ip])
+        .args(["-d", &ip_str])
         .creation_flags(CREATE_NO_WINDOW)
         .output()
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| format!("Failed to run arp: {e}"))?;
     if out.status.success() {
         Ok(())
     } else {
-        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+        Err(command_error(&out))
     }
 }
 
@@ -323,6 +510,13 @@ mod tests {
             );
             // MAC is either absent (loopback) or a real 6-byte address.
             assert!(a.mac.len() == 17 || a.mac == "00:00:00:00:00:00");
+            assert!(a.if_index > 0, "expected valid Win32 if_index for {:?}", a.description);
+            assert!(
+                a.link_speed_bps >= MIN_LINK_SPEED_BPS && a.link_speed_bps <= MAX_LINK_SPEED_BPS,
+                "unexpected link_speed_bps {} for {:?}",
+                a.link_speed_bps,
+                a.description
+            );
         }
     }
 
@@ -351,5 +545,54 @@ mod tests {
         // Unknown adapter must not silently borrow another device's handle.
         assert_eq!(match_pcap_name("{00000000-0000-0000-0000-000000000000}", &devices), "");
         assert_eq!(match_pcap_name("", &devices), "");
+    }
+
+    #[test]
+    fn parse_arp_output_matches_exact_ip_and_rejects_prefix_collision() {
+        let sample = "\
+Interface: 192.168.1.5 --- 0x7
+  Internet Address      Physical Address      Type
+  192.168.1.10          aa-bb-cc-dd-ee-10     dynamic
+  192.168.1.100         aa-bb-cc-dd-ee-99     dynamic
+  192.168.1.1           64-13-6c-aa-bb-cc     dynamic
+  192.168.1.255         ff-ff-ff-ff-ff-ff     static
+  192.168.1.9           00-00-00-00-00-00     invalid
+";
+        assert_eq!(
+            parse_arp_output(sample, "192.168.1.1"),
+            Some([0x64, 0x13, 0x6c, 0xaa, 0xbb, 0xcc])
+        );
+        assert_eq!(
+            parse_arp_output(sample, "192.168.1.10"),
+            Some([0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0x10])
+        );
+        // Must not match 192.168.1.10 when asking for 192.168.1.2 (absent).
+        assert_eq!(parse_arp_output(sample, "192.168.1.2"), None);
+        // Must reject broadcast and zero MACs.
+        assert_eq!(parse_arp_output(sample, "192.168.1.255"), None);
+        assert_eq!(parse_arp_output(sample, "192.168.1.9"), None);
+    }
+
+    #[test]
+    fn format_windows_mac_normalizes_and_validates() {
+        assert_eq!(
+            format_windows_mac("64:13:6C:AA:BB:CC").as_deref(),
+            Ok("64-13-6c-aa-bb-cc")
+        );
+        assert_eq!(
+            format_windows_mac("64-13-6c-aa-bb-cc").as_deref(),
+            Ok("64-13-6c-aa-bb-cc")
+        );
+        assert!(format_windows_mac("00:00:00:00:00:00").is_err());
+        assert!(format_windows_mac("FF:FF:FF:FF:FF:FF").is_err());
+        assert!(format_windows_mac("not-a-mac").is_err());
+    }
+
+    #[test]
+    fn clamp_link_speed_bps_handles_zero_and_bounds() {
+        assert_eq!(clamp_link_speed_bps(0), 100_000_000);
+        assert_eq!(clamp_link_speed_bps(500), 10_000_000);
+        assert_eq!(clamp_link_speed_bps(300_000_000), 300_000_000);
+        assert_eq!(clamp_link_speed_bps(50_000_000_000), 10_000_000_000);
     }
 }

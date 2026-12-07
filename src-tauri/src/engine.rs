@@ -1464,6 +1464,7 @@ impl Engine {
         if on {
             inner.gateway_mac_known = !net::is_zero(&inner.gateway_mac);
         }
+        let if_index = inner.adapter.as_ref().map(|a| a.if_index).unwrap_or(0);
         let gw_ip = inner.gateway_ip.to_string();
         let gw_mac = net::mac_to_string(&inner.gateway_mac);
         let pinned = inner.gateway_mac_known && !net::is_zero(&inner.gateway_mac);
@@ -1472,9 +1473,9 @@ impl Engine {
         if pinned {
             if on {
                 // Pin the real gateway mapping so foreign poison is ignored.
-                let _ = adapter::set_static_neighbor(&gw_ip, &gw_mac);
+                let _ = adapter::set_static_neighbor(if_index, &gw_ip, &gw_mac);
             } else {
-                let _ = adapter::clear_static_neighbor(&gw_ip);
+                let _ = adapter::clear_static_neighbor(if_index, &gw_ip);
             }
         }
         store::log_event("defend", &gw_mac, &gw_ip, if on { "enabled" } else { "disabled" });
