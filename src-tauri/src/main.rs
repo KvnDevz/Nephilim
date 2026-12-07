@@ -21,10 +21,10 @@ fn main() {
     let exit_engine = Arc::clone(&engine);
     let panic_engine = Arc::clone(&engine);
 
-    // Ensure unexpected panics also restore LAN neighbor tables before exiting.
+    // Best-effort non-blocking restore if a thread panics unexpectedly.
     let prev_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        panic_engine.detach();
+        panic_engine.emergency_detach();
         prev_hook(info);
     }));
 

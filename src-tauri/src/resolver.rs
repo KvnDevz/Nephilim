@@ -415,21 +415,30 @@ fn clean_name(raw: &str) -> Option<String> {
         return None;
     }
     // Reject placeholder answers used by filter-less resolvers.
-    let lower = trimmed.to_lowercase();
-    if lower.contains("in-addr") || lower == "localhost" || lower == "unknown" || lower == "*" {
+    if trimmed.eq_ignore_ascii_case("localhost")
+        || trimmed.eq_ignore_ascii_case("unknown")
+        || trimmed == "*"
+        || trimmed.to_ascii_lowercase().contains("in-addr")
+    {
         return None;
     }
-    // Strip common router local search domains (.lan, .home, .local, .localdomain)
-    let cleaned = if let Some(stripped) = lower
-        .strip_suffix(".lan")
-        .or_else(|| lower.strip_suffix(".home"))
-        .or_else(|| lower.strip_suffix(".local"))
-        .or_else(|| lower.strip_suffix(".localdomain"))
-    {
-        &trimmed[..stripped.len()]
-    } else {
-        trimmed
-    };
+    // Strip common router local search domains case-insensitively without slicing
+    // by offsets derived from `to_lowercase()` (which can change UTF-8 byte length).
+    const SUFFIXES: &[&str] = &[".localdomain", ".local", ".home", ".lan"];
+    let cleaned = SUFFIXES
+        .iter()
+        .find_map(|sfx| {
+            let split = trimmed.len().checked_sub(sfx.len())?;
+            trimmed
+                .get(split..)?
+                .eq_ignore_ascii_case(sfx)
+                .then(|| &trimmed[..split])
+        })
+        .unwrap_or(trimmed)
+        .trim();
+    if cleaned.is_empty() {
+        return None;
+    }
     Some(cleaned.to_string())
 }
 
@@ -499,6 +508,12 @@ mod tests {
         assert_eq!(clean_name("192.168.1.1"), None);
         assert_eq!(clean_name("6.1.168.192.in-addr.arpa"), None);
         assert_eq!(clean_name("  "), None);
+        // Non-ASCII uppercase characters whose lowercased UTF-8 byte length differs must never panic.
+        assert_eq!(clean_name("İPhone.LOCAL"), Some("İPhone".into()));
+        assert_eq!(clean_name("ẞ-host.lan"), Some("ẞ-host".into()));
+        // Bare search suffixes must produce None, not Some("").
+        assert_eq!(clean_name(".lan"), None);
+        assert_eq!(clean_name(".localdomain."), None);
     }
 
     #[test]

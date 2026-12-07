@@ -278,6 +278,7 @@ impl PcapApi {
         Ok(Capture {
             api: self,
             handle,
+            read_lock: Mutex::new(()),
             op_lock: Mutex::new(()),
             closing: AtomicBool::new(false),
         })
@@ -286,12 +287,13 @@ impl PcapApi {
 
 /// Thread-safe wrapper around a live capture handle.
 ///
-/// `pcap_next_ex` is driven exclusively by the single reader thread; `send`,
-/// `stats`, and filter calls are serialized by `op_lock` so concurrent senders
-/// (poisoner, scanner, pacer, restore) never race inside `wpcap.dll`.
+/// Lock order is strictly `read_lock` -> `op_lock`. `read_lock` serializes
+/// `pcap_next_ex` calls; `op_lock` serializes `send`, `stats`, `datalink`,
+/// filter calls, and `pcap_geterr` reads so `wpcap.dll` never races on `pcap_t`.
 pub struct Capture {
     api: &'static PcapApi,
     handle: PcapT,
+    read_lock: Mutex<()>,
     op_lock: Mutex<()>,
     closing: AtomicBool,
 }
@@ -300,7 +302,8 @@ unsafe impl Send for Capture {}
 unsafe impl Sync for Capture {}
 
 impl Capture {
-    fn last_error(&self) -> String {
+    /// Reads `pcap_geterr` while caller already holds `op_lock`.
+    fn last_error_locked(&self) -> String {
         let ptr = unsafe { (self.api.geterr)(self.handle) };
         if ptr.is_null() {
             return String::new();
@@ -308,6 +311,11 @@ impl Capture {
         unsafe { CStr::from_ptr(ptr) }
             .to_string_lossy()
             .into_owned()
+    }
+
+    fn last_error(&self) -> String {
+        let _g = self.op_lock.lock();
+        self.last_error_locked()
     }
 
     pub fn datalink(&self) -> i32 {
@@ -325,6 +333,7 @@ impl Capture {
 
     /// Reads the next frame, distinguishing normal read timeouts from fatal driver errors.
     pub fn next_frame(&self) -> NextFrame {
+        let _rg = self.read_lock.lock();
         if self.closing.load(Ordering::SeqCst) {
             return NextFrame::Closed;
         }
@@ -382,7 +391,31 @@ impl Capture {
             )
         };
         if rc != 0 {
-            let msg = self.last_error();
+            let msg = self.last_error_locked();
+            return Err(format!("pcap_sendpacket: {msg}"));
+        }
+        Ok(())
+    }
+
+    /// Non-blocking best-effort send for panic teardown (never deadlocks if
+    /// `op_lock` is already held by the panicking thread).
+    #[allow(dead_code)]
+    pub fn try_send(&self, frame: &[u8]) -> Result<(), String> {
+        if frame.is_empty() || frame.len() > MAX_FRAME_LEN {
+            return Ok(());
+        }
+        let Some(_g) = self.op_lock.try_lock() else {
+            return Err("capture op_lock busy".into());
+        };
+        let rc = unsafe {
+            (self.api.send_packet)(
+                self.handle,
+                frame.as_ptr() as *const c_uchar,
+                frame.len() as c_int,
+            )
+        };
+        if rc != 0 {
+            let msg = self.last_error_locked();
             return Err(format!("pcap_sendpacket: {msg}"));
         }
         Ok(())
@@ -404,14 +437,14 @@ impl Capture {
         let rc =
             unsafe { (self.api.compile)(self.handle, &mut prog, cekpr.as_ptr(), 1, 0xFFFF_FFFF) };
         if rc != 0 {
-            let msg = self.last_error();
+            let msg = self.last_error_locked();
             return Err(format!("pcap_compile: {msg}"));
         }
 
         let rc = unsafe { (self.api.setfilter)(self.handle, &mut prog) };
         unsafe { (self.api.freecode)(&mut prog) };
         if rc != 0 {
-            let msg = self.last_error();
+            let msg = self.last_error_locked();
             return Err(format!("pcap_setfilter: {msg}"));
         }
         Ok(())

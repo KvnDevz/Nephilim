@@ -114,7 +114,11 @@ fn run(out: &mut Out) {
 
     let deadline = Instant::now() + Duration::from_secs(10);
     while Instant::now() < deadline {
-        let Some(f) = cap.next() else { continue };
+        let f = match cap.next_frame() {
+            pcap::NextFrame::Packet(f) => f,
+            pcap::NextFrame::Timeout => continue,
+            pcap::NextFrame::Closed | pcap::NextFrame::Error(_) => break,
+        };
         let Some(eth) = net::parse_eth(&f) else { continue };
         if eth.src == self_mac {
             continue;

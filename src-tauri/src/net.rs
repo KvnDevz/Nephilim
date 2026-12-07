@@ -117,7 +117,9 @@ pub fn parse_arp(payload: &[u8]) -> Option<ArpView> {
     }
     let htype = u16::from_be_bytes([payload[0], payload[1]]);
     let ptype = u16::from_be_bytes([payload[2], payload[3]]);
-    if htype != 1 || ptype != ETHERTYPE_IPV4 {
+    let hlen = payload[4];
+    let plen = payload[5];
+    if htype != 1 || ptype != ETHERTYPE_IPV4 || hlen != 6 || plen != 4 {
         return None;
     }
     let mut smac = [0u8; 6];
@@ -468,7 +470,11 @@ fn skip_dns_name(p: &[u8], mut i: usize) -> Option<usize> {
             return Some(i + 1);
         }
         if l & 0xc0 == 0xc0 {
-            return Some(i + 2);
+            let next = i.checked_add(2)?;
+            return (next <= p.len()).then_some(next);
+        }
+        if l & 0xc0 != 0 {
+            return None;
         }
         i = i.checked_add(1 + l)?;
     }
@@ -710,6 +716,11 @@ mod tests {
         assert_eq!(a.oper, ARP_REPLY);
         assert_eq!(a.sender_ip, Ipv4Addr::new(192, 168, 1, 1));
         assert_eq!(a.target_ip, Ipv4Addr::new(192, 168, 1, 50));
+
+        // Non-Ethernet/IPv4 ARP hlen/plen must be rejected.
+        let mut bad = f[14..].to_vec();
+        bad[4] = 8; // invalid hlen
+        assert!(parse_arp(&bad).is_none());
     }
 
     #[test]

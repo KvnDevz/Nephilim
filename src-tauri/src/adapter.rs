@@ -12,7 +12,7 @@ use std::net::Ipv4Addr;
 use std::os::windows::process::CommandExt;
 use std::process::Command;
 
-use crate::net::{mac_to_string, Mac, BROADCAST_MAC};
+use crate::net::{is_unicast, is_zero, mac_to_string, Mac};
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const MAX_ADAPTER_NAME: usize = 256;
@@ -48,8 +48,22 @@ struct IpAdapterInfo {
     have_wins: c_int,
     primary_wins_server: IpAddrString,
     secondary_wins_server: IpAddrString,
-    lease_obtained: c_ulong,
-    lease_expires: c_ulong,
+    lease_obtained: i64,
+    lease_expires: i64,
+}
+
+fn ptr_within_buf<T>(ptr: *const T, buf_start: usize, buf_end: usize) -> bool {
+    if ptr.is_null() {
+        return false;
+    }
+    let addr = ptr as usize;
+    let align = std::mem::align_of::<T>();
+    let size = std::mem::size_of::<T>();
+    addr % align == 0
+        && addr >= buf_start
+        && addr
+            .checked_add(size)
+            .is_some_and(|end| end <= buf_end)
 }
 
 #[repr(C)]
@@ -200,12 +214,14 @@ pub fn enumerate(pcap_devices: &[(String, String)]) -> Vec<Adapter> {
         return Vec::new();
     }
 
+    let buf_start = buf.as_ptr() as usize;
+    let buf_end = buf_start + buf.len() * std::mem::size_of::<u64>();
     let mut out = Vec::new();
     let mut cur = buf.as_ptr() as *const IpAdapterInfo;
 
-    // Bounded walk: a malformed list must not spin forever.
+    // Bounded walk: a malformed list must not spin forever or read outside `buf`.
     for _ in 0..64 {
-        if cur.is_null() {
+        if !ptr_within_buf(cur, buf_start, buf_end) {
             break;
         }
         let info = unsafe { &*cur };
@@ -221,7 +237,7 @@ pub fn enumerate(pcap_devices: &[(String, String)]) -> Vec<Adapter> {
         let mut ip: Option<(Ipv4Addr, u8)> = None;
         let mut node = &info.ip_address_list as *const IpAddrString;
         for _ in 0..16 {
-            if node.is_null() {
+            if !ptr_within_buf(node, buf_start, buf_end) {
                 break;
             }
             let entry = unsafe { &*node };
@@ -294,7 +310,7 @@ pub(crate) fn parse_arp_output(text: &str, ip: &str) -> Option<Mac> {
         }
         for token in tokens {
             if let Some(m) = crate::net::parse_mac(token) {
-                if !m.iter().all(|b| *b == 0) && m != BROADCAST_MAC {
+                if !is_zero(&m) && is_unicast(&m) {
                     return Some(m);
                 }
             }
@@ -318,7 +334,7 @@ pub fn arp_lookup(ip: &str) -> Option<Mac> {
 pub(crate) fn format_windows_mac(mac: &str) -> Result<String, String> {
     let parsed = crate::net::parse_mac(mac)
         .ok_or_else(|| format!("Invalid MAC address: {mac}"))?;
-    if parsed.iter().all(|b| *b == 0) || parsed == BROADCAST_MAC {
+    if is_zero(&parsed) || !is_unicast(&parsed) {
         return Err(format!("Cannot pin non-unicast MAC address: {mac}"));
     }
     Ok(format!(
@@ -585,7 +601,15 @@ Interface: 192.168.1.5 --- 0x7
         );
         assert!(format_windows_mac("00:00:00:00:00:00").is_err());
         assert!(format_windows_mac("FF:FF:FF:FF:FF:FF").is_err());
+        // Multicast MACs (LSB of first octet = 1) must be rejected too.
+        assert!(format_windows_mac("01:00:5E:00:00:FB").is_err());
         assert!(format_windows_mac("not-a-mac").is_err());
+    }
+
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn ip_adapter_info_matches_win64_abi_size() {
+        assert_eq!(std::mem::size_of::<IpAdapterInfo>(), 704);
     }
 
     #[test]

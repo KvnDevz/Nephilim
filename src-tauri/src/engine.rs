@@ -31,8 +31,8 @@ pub const SCAN_BATCH: usize = 30; // 30 addresses probed per scanning tick
 pub const MAX_LAG_QUEUE: usize = 4096;
 const POISON_INTERVAL: Duration = Duration::from_millis(900);
 const READER_TIMEOUT_MS: i32 = 50;
-const PACER_ACTIVE_POLL: Duration = Duration::from_millis(5);
-const PACER_IDLE_POLL: Duration = Duration::from_millis(25);
+const PACER_ACTIVE_POLL: Duration = Duration::from_millis(2);
+const PACER_IDLE_POLL: Duration = Duration::from_millis(20);
 const CANCEL_POLL_SLICE: Duration = Duration::from_millis(25);
 const DEFEND_LOG_COOLDOWN: Duration = Duration::from_secs(10);
 
@@ -126,6 +126,11 @@ impl Shaper {
         self.tokens_in = initial;
         self.tokens_out = initial;
         self.last_tick = now;
+        // Cutting a host immediately discards any pending delayed frames.
+        if self.speed == 0 {
+            self.queue_in.clear();
+            self.queue_out.clear();
+        }
     }
 
     fn refill_at(&mut self, link_bps: u64, now: Instant) {
@@ -210,6 +215,7 @@ struct TargetMutation {
 }
 
 struct Session {
+    id: u64,
     cancel: Arc<AtomicBool>,
     capture: Arc<Capture>,
     handles: Vec<thread::JoinHandle<()>>,
@@ -220,8 +226,11 @@ struct Session {
 // ---------------------------------------------------------------------------
 
 pub struct Engine {
-    /// Serializes `attach` and `detach` calls so concurrent lifecycle mutations never race.
+    /// Strict lock hierarchy (never invert):
+    /// `lifecycle_lock` -> `control_lock` -> `session` -> `inner` -> `Capture::op_lock`.
+    /// Background workers NEVER acquire `lifecycle_lock` or `control_lock`.
     lifecycle_lock: Mutex<()>,
+    control_lock: Mutex<()>,
     session: Mutex<Option<Session>>,
     inner: Mutex<Inner>,
     rescan_in_flight: AtomicBool,
@@ -231,6 +240,7 @@ pub struct Engine {
 }
 
 struct Inner {
+    session_id: u64,
     adapter: Option<Adapter>,
     adapters: Vec<Adapter>,
     hosts: HashMap<String, Host>,
@@ -242,6 +252,9 @@ struct Inner {
     gateway_mac_known: bool,
     lock_new: bool,
     defend: bool,
+    /// Tracks any currently pinned Windows static neighbor (`if_index`, `gw_ip`)
+    /// so teardown or fatal capture errors never leak stale OS ARP entries.
+    pinned_neighbor: Option<(u32, String)>,
     scan_cursor: u32,
     scan_active: bool,
     link_bps: u64,
@@ -262,6 +275,7 @@ struct Inner {
 impl Inner {
     fn new_empty() -> Self {
         Inner {
+            session_id: 0,
             adapter: None,
             adapters: Vec::new(),
             hosts: HashMap::new(),
@@ -273,6 +287,7 @@ impl Inner {
             gateway_mac_known: false,
             lock_new: false,
             defend: false,
+            pinned_neighbor: None,
             scan_cursor: 1,
             scan_active: false,
             link_bps: 100_000_000,
@@ -546,10 +561,24 @@ impl Inner {
         entry.ip_addr = ip_addr;
         entry.mac_bytes = mac_bytes;
         if let Some(v) = inbound {
-            entry.shaper.lag_in_ms = v.min(5000);
+            let clamped = v.min(5000);
+            entry.shaper.lag_in_ms = clamped;
+            let cap_deadline = now + Duration::from_millis(clamped as u64);
+            for (_, deadline) in &mut entry.shaper.queue_in {
+                if *deadline > cap_deadline {
+                    *deadline = cap_deadline;
+                }
+            }
         }
         if let Some(v) = outbound {
-            entry.shaper.lag_out_ms = v.min(5000);
+            let clamped = v.min(5000);
+            entry.shaper.lag_out_ms = clamped;
+            let cap_deadline = now + Duration::from_millis(clamped as u64);
+            for (_, deadline) in &mut entry.shaper.queue_out {
+                if *deadline > cap_deadline {
+                    *deadline = cap_deadline;
+                }
+            }
         }
         let lag_in = entry.shaper.lag_in_ms;
         let lag_out = entry.shaper.lag_out_ms;
@@ -640,6 +669,7 @@ impl Engine {
     pub fn new() -> Arc<Engine> {
         Arc::new(Engine {
             lifecycle_lock: Mutex::new(()),
+            control_lock: Mutex::new(()),
             session: Mutex::new(None),
             inner: Mutex::new(Inner::new_empty()),
             rescan_in_flight: AtomicBool::new(false),
@@ -756,8 +786,9 @@ impl Engine {
                 .or_else(|| adapter::resolve_mac_via_ping(&adapter.gateway))
         };
 
-        let want_defend = {
+        let (session_id, want_defend) = {
             let mut inner = self.inner.lock();
+            inner.session_id = inner.session_id.wrapping_add(1).max(1);
             inner.adapter = Some(adapter.clone());
             inner.self_mac = self_mac;
             inner.self_ip = self_ip;
@@ -773,6 +804,7 @@ impl Engine {
             inner.targets.clear();
             inner.known_before_lock.clear();
             inner.defend_log_times.clear();
+            inner.pinned_neighbor = None;
             inner.scan_cursor = 1;
             inner.scan_active = false;
             inner.link_bps = adapter.link_speed_bps;
@@ -782,20 +814,25 @@ impl Engine {
             inner.started_at = Some(Instant::now());
             inner.dns_servers.clear();
             inner.next_name_sweep = Instant::now();
-            inner.defend
+            (inner.session_id, inner.defend)
         };
 
         // If gateway protection was enabled, re-pin the new gateway mapping.
         if want_defend {
             if let Some(m) = gw_mac {
                 let gw_mac_str = net::mac_to_string(&m);
-                if let Err(e) =
-                    adapter::set_static_neighbor(adapter.if_index, &adapter.gateway, &gw_mac_str)
+                match adapter::set_static_neighbor(adapter.if_index, &adapter.gateway, &gw_mac_str)
                 {
-                    let mut inner = self.inner.lock();
-                    inner.defend = false;
-                    if error_note.is_empty() {
-                        error_note = format!("Gateway protection disabled: {e}");
+                    Ok(()) => {
+                        self.inner.lock().pinned_neighbor =
+                            Some((adapter.if_index, adapter.gateway.clone()));
+                    }
+                    Err(e) => {
+                        let mut inner = self.inner.lock();
+                        inner.defend = false;
+                        if error_note.is_empty() {
+                            error_note = format!("Gateway protection disabled: {e}");
+                        }
                     }
                 }
             } else {
@@ -814,13 +851,14 @@ impl Engine {
         self.seed_self_and_gateway();
 
         let handles = vec![
-            self.spawn_reader(Arc::clone(&arc_cap), Arc::clone(&cancel)),
+            self.spawn_reader(Arc::clone(&arc_cap), Arc::clone(&cancel), session_id),
             self.spawn_pacer(Arc::clone(&arc_cap), Arc::clone(&cancel)),
             self.spawn_maintainer(Arc::clone(&arc_cap), Arc::clone(&cancel)),
-            self.spawn_scanner(Arc::clone(&arc_cap), Arc::clone(&cancel)),
+            self.spawn_scanner(Arc::clone(&arc_cap), Arc::clone(&cancel), session_id),
         ];
 
         *self.session.lock() = Some(Session {
+            id: session_id,
             cancel,
             capture: arc_cap,
             handles,
@@ -892,64 +930,132 @@ impl Engine {
         self.detach_locked();
     }
 
+    /// Non-blocking best-effort teardown safe to call from a panic hook even if
+    /// the panicking thread is a session worker or holds engine locks.
+    #[allow(dead_code)]
+    pub fn emergency_detach(&self) {
+        let Some(mut sess_guard) = self.session.try_lock() else {
+            return;
+        };
+        let sess = sess_guard.take();
+        drop(sess_guard);
+
+        let snapshot = self.inner.try_lock().map(|mut inner| {
+            let gw_ip = inner.gateway_ip;
+            let gw_mac = inner.gateway_mac;
+            let gw_known = inner.gateway_mac_known;
+            let targets: Vec<(String, String)> = inner
+                .targets
+                .iter()
+                .filter(|(_, t)| t.active)
+                .map(|(mac, t)| (t.ip.clone(), mac.clone()))
+                .collect();
+            let pinned = inner.pinned_neighbor.take();
+            (gw_ip, gw_mac, gw_known, targets, pinned)
+        });
+
+        if let Some(sess) = sess {
+            sess.cancel.store(true, Ordering::SeqCst);
+            sess.capture.mark_closing();
+
+            if let Some((gw_ip, gw_mac, gw_known, targets, _)) = snapshot.as_ref() {
+                if *gw_known {
+                    for (ip, mac) in targets {
+                        let Some(vmac) = net::parse_mac(mac) else {
+                            continue;
+                        };
+                        let Ok(vip) = ip.parse::<Ipv4Addr>() else {
+                            continue;
+                        };
+                        for _ in 0..3 {
+                            let _ = sess.capture.try_send(&net::arp_restore(
+                                *gw_mac, *gw_ip, vmac, vip,
+                            ));
+                            let _ = sess.capture.try_send(&net::arp_restore(
+                                vmac, vip, *gw_mac, *gw_ip,
+                            ));
+                        }
+                    }
+                }
+            }
+            // Deliberately do NOT join handles here: the panicking thread may be
+            // one of `sess.handles`, and joining self would deadlock permanently.
+            drop(sess.handles);
+            drop(sess.capture);
+        }
+
+        if let Some((_, _, _, _, Some((if_index, gw_ip)))) = snapshot {
+            let _ = adapter::clear_static_neighbor(if_index, &gw_ip);
+        }
+    }
+
     fn detach_locked(&self) {
         let session = self.session.lock().take();
-
-        let (defend_cleanup, had_session) = {
-            let inner = self.inner.lock();
-            let cleanup = if inner.defend && inner.gateway_mac_known {
-                inner
-                    .adapter
-                    .as_ref()
-                    .map(|a| (a.if_index, inner.gateway_ip.to_string()))
-            } else {
-                None
-            };
-            (cleanup, session.is_some() || inner.adapter.is_some())
-        };
 
         if let Some(sess) = session {
             // 1. Signal every worker thread to exit and wake up pcap_next_ex immediately.
             sess.cancel.store(true, Ordering::SeqCst);
             sess.capture.mark_closing();
 
-            // 2. Join all worker threads BEFORE restoring neighbor tables so no worker
-            //    can send another frame after restoration.
+            // 2. Join all worker threads BEFORE acquiring `control_lock` or restoring
+            //    neighbor tables so no worker can send another frame after restoration.
             for handle in sess.handles {
                 let _ = handle.join();
             }
 
-            // 3. Flush queued frames and restore normal gateway routes on the live handle.
+            // 3. Serialize with any in-flight IPC control call, flush queued frames,
+            //    and restore normal gateway routes on the live handle.
+            let _ctrl = self.control_lock.lock();
             self.restore_all_with(&sess.capture);
+            let pinned = self.reset_inner_state_locked(true);
+            drop(_ctrl);
+
+            if let Some((if_index, gw_ip)) = pinned {
+                let _ = adapter::clear_static_neighbor(if_index, &gw_ip);
+            }
             drop(sess.capture);
-        }
+        } else {
+            let _ctrl = self.control_lock.lock();
+            let had_adapter = self.inner.lock().adapter.is_some();
+            let pinned = self.reset_inner_state_locked(had_adapter);
+            drop(_ctrl);
 
-        if let Some((if_index, gw_ip)) = defend_cleanup {
-            let _ = adapter::clear_static_neighbor(if_index, &gw_ip);
+            if let Some((if_index, gw_ip)) = pinned {
+                let _ = adapter::clear_static_neighbor(if_index, &gw_ip);
+            }
         }
+    }
 
-        {
+    fn reset_inner_state_locked(&self, clear_error: bool) -> Option<(u32, String)> {
+        let pinned = {
             let mut inner = self.inner.lock();
+            inner.session_id = inner.session_id.wrapping_add(1);
             inner.adapter = None;
             inner.hosts.clear();
             inner.targets.clear();
             inner.known_before_lock.clear();
             inner.defend_log_times.clear();
+            inner.self_mac = [0u8; 6];
+            inner.self_ip = Ipv4Addr::UNSPECIFIED;
+            inner.gateway_ip = Ipv4Addr::UNSPECIFIED;
             inner.gateway_mac = [0u8; 6];
             inner.gateway_mac_known = false;
+            inner.dns_servers.clear();
             inner.scan_cursor = 1;
             inner.scan_active = false;
             inner.started_at = None;
             inner.bytes_window = 0;
             inner.throughput = 0;
             inner.window_start = Instant::now();
-            if had_session {
+            if clear_error {
                 inner.error.clear();
             }
-        }
+            inner.pinned_neighbor.take()
+        };
         self.rx.store(0, Ordering::Relaxed);
         self.tx.store(0, Ordering::Relaxed);
         self.dropped.store(0, Ordering::Relaxed);
+        pinned
     }
 
     pub fn is_attached(&self) -> bool {
@@ -967,12 +1073,12 @@ impl Engine {
             .map(|s| Arc::clone(&s.capture))
     }
 
-    fn active_session_handle(&self) -> Option<(Arc<Capture>, Arc<AtomicBool>)> {
+    fn active_session_handle(&self) -> Option<(u64, Arc<Capture>, Arc<AtomicBool>)> {
         self.session
             .lock()
             .as_ref()
             .filter(|s| !s.cancel.load(Ordering::Relaxed))
-            .map(|s| (Arc::clone(&s.capture), Arc::clone(&s.cancel)))
+            .map(|s| (s.id, Arc::clone(&s.capture), Arc::clone(&s.cancel)))
     }
 
     // -- background threads --------------------------------------------------
@@ -981,6 +1087,7 @@ impl Engine {
         self: &Arc<Self>,
         cap: Arc<Capture>,
         cancel: Arc<AtomicBool>,
+        session_id: u64,
     ) -> thread::JoinHandle<()> {
         let engine = Arc::clone(self);
         thread::spawn(move || {
@@ -991,9 +1098,6 @@ impl Engine {
                     NextFrame::Packet(frame) => {
                         engine.handle_frame(&frame, &cap);
                         seen += 1;
-                        if seen % 32 == 0 {
-                            engine.flush_queues(&cap);
-                        }
                         if seen % 250 == 0 {
                             if let Some(st) = cap.stats() {
                                 let delta = st.ps_drop.saturating_sub(last_kernel_drop);
@@ -1004,16 +1108,28 @@ impl Engine {
                             }
                         }
                     }
-                    NextFrame::Timeout => {
-                        engine.flush_queues(&cap);
-                    }
+                    NextFrame::Timeout => {}
                     NextFrame::Closed => break,
                     NextFrame::Error(msg) => {
                         cancel.store(true, Ordering::SeqCst);
-                        let mut inner = engine.inner.lock();
-                        inner.adapter = None;
-                        inner.scan_active = false;
-                        inner.error = format!("Capture stopped unexpectedly: {msg}");
+                        engine.restore_all_with(&cap);
+                        let pinned = {
+                            let mut inner = engine.inner.lock();
+                            if inner.session_id == session_id {
+                                inner.adapter = None;
+                                inner.targets.clear();
+                                inner.hosts.clear();
+                                inner.scan_active = false;
+                                inner.defend = false;
+                                inner.error = format!("Capture stopped unexpectedly: {msg}");
+                                inner.pinned_neighbor.take()
+                            } else {
+                                None
+                            }
+                        };
+                        if let Some((if_index, gw_ip)) = pinned {
+                            let _ = adapter::clear_static_neighbor(if_index, &gw_ip);
+                        }
                         break;
                     }
                 }
@@ -1021,8 +1137,8 @@ impl Engine {
         })
     }
 
-    /// Dedicated pacer thread so delayed frames are always released on schedule
-    /// even when the capture loop is saturated with incoming traffic.
+    /// Dedicated single-writer pacer thread so delayed frames are always released
+    /// on schedule in strict FIFO order without packet reordering.
     fn spawn_pacer(
         self: &Arc<Self>,
         cap: Arc<Capture>,
@@ -1063,19 +1179,20 @@ impl Engine {
         self: &Arc<Self>,
         cap: Arc<Capture>,
         cancel: Arc<AtomicBool>,
+        session_id: u64,
     ) -> thread::JoinHandle<()> {
         let engine = Arc::clone(self);
         thread::spawn(move || {
             let mut tick: u64 = 0;
             while !cancel.load(Ordering::Relaxed) {
                 if tick % 3 == 0 {
-                    engine.scan_round_with(&cap, &cancel);
+                    engine.scan_round_with(&cap, &cancel, session_id);
                 }
                 if tick % 30 == 0 {
-                    engine.probe_services_with(&cap, &cancel);
+                    engine.probe_services_with(&cap, &cancel, session_id);
                 }
                 if tick % 5 == 4 {
-                    engine.resolve_names_with(&cancel);
+                    engine.resolve_names_with(&cancel, session_id);
                 }
                 if tick % 10 == 0 {
                     engine.refresh_gateway_mac();
@@ -1091,13 +1208,16 @@ impl Engine {
 
     // -- scanning ------------------------------------------------------------
 
-    fn scan_round_with(&self, cap: &Arc<Capture>, cancel: &AtomicBool) {
+    fn scan_round_with(&self, cap: &Arc<Capture>, cancel: &AtomicBool, session_id: u64) {
         if cancel.load(Ordering::Relaxed) {
             return;
         }
         let (self_mac, self_ip, ips) = {
             let mut inner = self.inner.lock();
-            if inner.self_ip.is_unspecified() || inner.self_mac == [0u8; 6] {
+            if inner.session_id != session_id
+                || inner.self_ip.is_unspecified()
+                || inner.self_mac == [0u8; 6]
+            {
                 return;
             }
             let prefix = inner.prefix();
@@ -1123,13 +1243,16 @@ impl Engine {
 
     /// Subnet service discovery via mDNS multicast and unicast NetBIOS queries
     /// to known hosts whose hostname is still missing.
-    fn probe_services_with(&self, cap: &Arc<Capture>, cancel: &AtomicBool) {
+    fn probe_services_with(&self, cap: &Arc<Capture>, cancel: &AtomicBool, session_id: u64) {
         if cancel.load(Ordering::Relaxed) {
             return;
         }
         let (self_mac, self_ip, unnamed_targets) = {
             let inner = self.inner.lock();
-            if inner.self_ip.is_unspecified() || inner.self_mac == [0u8; 6] {
+            if inner.session_id != session_id
+                || inner.self_ip.is_unspecified()
+                || inner.self_mac == [0u8; 6]
+            {
                 return;
             }
             let targets: Vec<(Mac, Ipv4Addr)> = inner
@@ -1168,20 +1291,43 @@ impl Engine {
 
     /// Fills in hostnames from the router's DNS (PTR records).
     ///
-    /// Runs off the engine lock and honors `cancel` so detaching never blocks.
-    fn resolve_names_with(&self, cancel: &AtomicBool) {
+    /// Subprocess (`ipconfig`) and disk persistence always run OFF `inner.lock()`
+    /// so packet forwarding is never stalled.
+    fn resolve_names_with(&self, cancel: &AtomicBool, session_id: u64) {
         if cancel.load(Ordering::Relaxed) {
             return;
         }
-        let (ips, servers) = {
-            let mut inner = self.inner.lock();
-            if inner.next_name_sweep > Instant::now() {
+
+        // Check schedule and whether DNS servers need discovery (off-lock).
+        let need_dns_gw = {
+            let inner = self.inner.lock();
+            if inner.session_id != session_id || inner.next_name_sweep > Instant::now() {
                 return;
             }
             if inner.dns_servers.is_empty() {
-                inner.dns_servers = resolver::system_servers(inner.gateway_ip);
+                Some(inner.gateway_ip)
+            } else {
+                None
+            }
+        };
+
+        if let Some(gw_ip) = need_dns_gw {
+            let discovered = resolver::system_servers(gw_ip);
+            if cancel.load(Ordering::Relaxed) {
+                return;
+            }
+            let mut inner = self.inner.lock();
+            if inner.session_id != session_id {
+                return;
             }
             if inner.dns_servers.is_empty() {
+                inner.dns_servers = discovered;
+            }
+        }
+
+        let (ips, servers) = {
+            let mut inner = self.inner.lock();
+            if inner.session_id != session_id || inner.dns_servers.is_empty() {
                 return;
             }
             let servers = inner.dns_servers.clone();
@@ -1207,8 +1353,13 @@ impl Engine {
         if cancel.load(Ordering::Relaxed) {
             return;
         }
-        if !names.is_empty() {
+
+        let mut to_persist: Vec<(String, String)> = Vec::new();
+        {
             let mut inner = self.inner.lock();
+            if inner.session_id != session_id {
+                return;
+            }
             for (ip, name) in names {
                 let ip_str = ip.to_string();
                 let Some(mac) = inner
@@ -1235,24 +1386,28 @@ impl Engine {
                         }
                     }
                 }
-                store::remember_hostname(&mac, &name);
+                to_persist.push((mac, name));
             }
-        }
 
-        // Catch-up pass: ensure any host with a hostname has its vendor derived.
-        let mut inner = self.inner.lock();
-        for h in inner.hosts.values_mut() {
-            if !h.hostname.is_empty() && (h.vendor == "Unknown" || h.vendor.is_empty()) {
-                if let Some(m) = net::parse_mac(&h.mac) {
-                    if let Some(v) = oui::vendor_for(&m, &h.hostname) {
-                        let kind = oui::device_kind(&v).to_string();
-                        h.vendor = v;
-                        if h.kind == "device" {
-                            h.kind = kind;
+            // Catch-up pass: ensure any host with a hostname has its vendor derived.
+            for h in inner.hosts.values_mut() {
+                if !h.hostname.is_empty() && (h.vendor == "Unknown" || h.vendor.is_empty()) {
+                    if let Some(m) = net::parse_mac(&h.mac) {
+                        if let Some(v) = oui::vendor_for(&m, &h.hostname) {
+                            let kind = oui::device_kind(&v).to_string();
+                            h.vendor = v;
+                            if h.kind == "device" {
+                                h.kind = kind;
+                            }
                         }
                     }
                 }
             }
+        }
+
+        // Persist discovered hostnames off `inner.lock()` so fsync never stalls packet routing.
+        for (mac, name) in to_persist {
+            store::remember_hostname(&mac, &name);
         }
     }
 
@@ -1274,19 +1429,27 @@ impl Engine {
             return;
         }
 
-        let mut inner = self.inner.lock();
-        // Defender: the gateway MAC is pinned the first time it is learned and
-        // never silently replaced by a different one -- that is precisely the
-        // ARP-poisoning attack this feature defends against.
-        if inner.defend && inner.gateway_mac_known && inner.gateway_mac != mac {
-            let pinned = net::mac_to_string(&inner.gateway_mac);
-            drop(inner);
-            store::log_event("defend", &net::mac_to_string(&mac), &gw_ip.to_string(), &pinned);
-            return;
+        let mut alert: Option<(String, String)> = None;
+        {
+            let mut inner = self.inner.lock();
+            if inner.defend && inner.gateway_mac_known && inner.gateway_mac != mac {
+                let mac_str = net::mac_to_string(&mac);
+                let now = Instant::now();
+                let should_log = inner
+                    .defend_log_times
+                    .get(&mac_str)
+                    .is_none_or(|t| now.duration_since(*t) >= DEFEND_LOG_COOLDOWN);
+                if should_log {
+                    inner.defend_log_times.insert(mac_str.clone(), now);
+                    alert = Some((mac_str, net::mac_to_string(&inner.gateway_mac)));
+                }
+            } else if need || inner.gateway_mac != mac {
+                inner.gateway_mac = mac;
+                inner.gateway_mac_known = true;
+            }
         }
-        if need || inner.gateway_mac != mac {
-            inner.gateway_mac = mac;
-            inner.gateway_mac_known = true;
+        if let Some((mac_str, pinned)) = alert {
+            store::log_event("defend", &mac_str, &gw_ip.to_string(), &pinned);
         }
     }
 
@@ -1309,17 +1472,16 @@ impl Engine {
         let Some(eth) = net::parse_eth(frame) else {
             return;
         };
-        self.rx.fetch_add(1, Ordering::Relaxed);
-        let self_mac = {
+        // Ignore our own injected frames BEFORE updating rx/throughput counters so
+        // forwarded frames and probes are never double-counted.
+        {
             let mut inner = self.inner.lock();
+            if eth.src == inner.self_mac {
+                return;
+            }
             inner.bytes_window += frame.len() as u64;
-            inner.self_mac
-        };
-
-        // Ignore our own injected frames so they never form a feedback loop.
-        if eth.src == self_mac {
-            return;
         }
+        self.rx.fetch_add(1, Ordering::Relaxed);
 
         match eth.ethertype {
             net::ETHERTYPE_ARP => {
@@ -1416,7 +1578,8 @@ impl Engine {
         };
 
         match (udp.src_port, udp.dst_port) {
-            (67, 68) | (68, 67) => {
+            (68, 67) => {
+                // Only client->server DHCP messages carry the client's own MAC as `eth.src`.
                 if let Some((hostname, vendor_hint)) = net::parse_dhcp_hostname(udp.payload) {
                     let mac = net::mac_to_string(&eth.src);
                     let ip_str = ip.src.to_string();
@@ -1907,6 +2070,7 @@ impl Engine {
     }
 
     pub fn set_speed(&self, mac: &str, speed: u8) -> Result<(), String> {
+        let _ctrl = self.control_lock.lock();
         if !self.is_attached() {
             return Err("Not attached to an adapter".into());
         }
@@ -1924,6 +2088,7 @@ impl Engine {
         inbound: Option<u32>,
         outbound: Option<u32>,
     ) -> Result<(), String> {
+        let _ctrl = self.control_lock.lock();
         if !self.is_attached() {
             return Err("Not attached to an adapter".into());
         }
@@ -1936,6 +2101,7 @@ impl Engine {
     }
 
     pub fn reset_target(&self, mac: &str) -> Result<(), String> {
+        let _ctrl = self.control_lock.lock();
         let canonical = net::parse_mac(mac)
             .map(|m| net::mac_to_string(&m))
             .unwrap_or_else(|| mac.to_uppercase());
@@ -1972,14 +2138,22 @@ impl Engine {
         let Ok(vip) = target.ip.parse::<Ipv4Addr>() else {
             return;
         };
+        let mut sent = 0u64;
         for _ in 0..4 {
-            let _ = cap.send(&net::arp_restore(gw_mac, gw_ip, vmac, vip));
-            let _ = cap.send(&net::arp_restore(vmac, vip, gw_mac, gw_ip));
+            if cap.send(&net::arp_restore(gw_mac, gw_ip, vmac, vip)).is_ok() {
+                sent += 1;
+            }
+            if cap.send(&net::arp_restore(vmac, vip, gw_mac, gw_ip)).is_ok() {
+                sent += 1;
+            }
         }
-        self.tx.fetch_add(8, Ordering::Relaxed);
+        if sent > 0 {
+            self.tx.fetch_add(sent, Ordering::Relaxed);
+        }
     }
 
     pub fn reset_all(&self) {
+        let _ctrl = self.control_lock.lock();
         let targets: Vec<(String, Target)> = {
             let mut inner = self.inner.lock();
             inner.targets.drain().collect()
@@ -2012,14 +2186,17 @@ impl Engine {
     }
 
     pub fn set_defend(&self, on: bool) -> Result<(), String> {
-        let (attached, if_index, gw_ip, mut gw_mac, mut gw_known) = {
+        let _ctrl = self.control_lock.lock();
+        let (session_id, attached, if_index, gw_ip, mut gw_mac, mut gw_known, existing_pin) = {
             let inner = self.inner.lock();
             (
+                inner.session_id,
                 inner.adapter.is_some(),
                 inner.adapter.as_ref().map(|a| a.if_index).unwrap_or(0),
                 inner.gateway_ip,
                 inner.gateway_mac,
                 inner.gateway_mac_known && !net::is_zero(&inner.gateway_mac),
+                inner.pinned_neighbor.clone(),
             )
         };
 
@@ -2038,8 +2215,10 @@ impl Engine {
                         gw_mac = m;
                         gw_known = true;
                         let mut inner = self.inner.lock();
-                        inner.gateway_mac = m;
-                        inner.gateway_mac_known = true;
+                        if inner.session_id == session_id {
+                            inner.gateway_mac = m;
+                            inner.gateway_mac_known = true;
+                        }
                     }
                 }
             }
@@ -2049,14 +2228,34 @@ impl Engine {
             let gw_ip_s = gw_ip.to_string();
             let gw_mac_s = net::mac_to_string(&gw_mac);
             adapter::set_static_neighbor(if_index, &gw_ip_s, &gw_mac_s)?;
-            self.inner.lock().defend = true;
+
+            let still_same_session = {
+                let mut inner = self.inner.lock();
+                if inner.session_id == session_id && inner.adapter.is_some() {
+                    inner.defend = true;
+                    inner.pinned_neighbor = Some((if_index, gw_ip_s.clone()));
+                    true
+                } else {
+                    false
+                }
+            };
+            if !still_same_session {
+                let _ = adapter::clear_static_neighbor(if_index, &gw_ip_s);
+                return Err("Adapter detached while enabling ARP Defender".into());
+            }
             store::log_event("defend", &gw_mac_s, &gw_ip_s, "enabled");
             Ok(())
         } else {
-            self.inner.lock().defend = false;
+            let pinned = {
+                let mut inner = self.inner.lock();
+                inner.defend = false;
+                inner.pinned_neighbor.take().or(existing_pin)
+            };
             let gw_ip_s = gw_ip.to_string();
             let gw_mac_s = net::mac_to_string(&gw_mac);
-            if gw_known && !gw_ip.is_unspecified() {
+            if let Some((pin_idx, pin_ip)) = pinned {
+                let _ = adapter::clear_static_neighbor(pin_idx, &pin_ip);
+            } else if gw_known && !gw_ip.is_unspecified() {
                 let _ = adapter::clear_static_neighbor(if_index, &gw_ip_s);
             }
             store::log_event("defend", &gw_mac_s, &gw_ip_s, "disabled");
@@ -2093,6 +2292,9 @@ impl Engine {
         {
             return;
         }
+        // Bind rescan to the session active at trigger time so detaching or
+        // switching adapters cannot bleed work into another session.
+        let bound_session = self.active_session_handle();
         let engine = Arc::clone(self);
         thread::spawn(move || {
             struct Guard<'a>(&'a AtomicBool);
@@ -2104,11 +2306,17 @@ impl Engine {
             let _guard = Guard(&engine.rescan_in_flight);
 
             engine.refresh_adapters();
-            let Some((cap, cancel)) = engine.active_session_handle() else {
+            let Some((session_id, cap, cancel)) = bound_session else {
                 return;
             };
+            if cancel.load(Ordering::Relaxed) {
+                return;
+            }
             {
                 let mut inner = engine.inner.lock();
+                if inner.session_id != session_id {
+                    return;
+                }
                 inner.scan_cursor = 1;
                 inner.next_name_sweep = Instant::now();
             }
@@ -2117,10 +2325,10 @@ impl Engine {
                 if cancel.load(Ordering::Relaxed) {
                     return;
                 }
-                engine.scan_round_with(&cap, &cancel);
+                engine.scan_round_with(&cap, &cancel, session_id);
             }
-            engine.probe_services_with(&cap, &cancel);
-            engine.resolve_names_with(&cancel);
+            engine.probe_services_with(&cap, &cancel, session_id);
+            engine.resolve_names_with(&cancel, session_id);
         });
     }
 }
@@ -2507,5 +2715,78 @@ mod tests {
         let engine = Engine::new();
         let err = engine.attach("\\Device\\NPF_{DEFINITELY-DOES-NOT-EXIST}");
         assert!(err.is_err());
+    }
+
+    #[test]
+    fn lowering_lag_recaps_deadlines_and_cut_clears_queued_frames() {
+        let mut inner = seed_test_inner();
+        let victim_key = "AA:BB:CC:DD:EE:07";
+        let now = Instant::now();
+
+        inner
+            .apply_lag_change(victim_key, Some(5000), Some(5000), now)
+            .unwrap();
+        {
+            let t = inner.targets.get_mut(victim_key).unwrap();
+            t.shaper
+                .queue_in
+                .push_back((vec![1u8; 64], now + Duration::from_millis(5000)));
+            t.shaper
+                .queue_out
+                .push_back((vec![2u8; 64], now + Duration::from_millis(5000)));
+        }
+
+        // Lowering lag to 50ms must recap queued deadlines so old frames never HOL-block.
+        inner
+            .apply_lag_change(victim_key, Some(50), Some(0), now + Duration::from_millis(10))
+            .unwrap();
+        {
+            let t = inner.targets.get(victim_key).unwrap();
+            let in_deadline = t.shaper.queue_in.front().unwrap().1;
+            let out_deadline = t.shaper.queue_out.front().unwrap().1;
+            assert!(in_deadline <= now + Duration::from_millis(60));
+            assert!(out_deadline <= now + Duration::from_millis(10));
+        }
+
+        // Cutting (speed = 0) must purge queued frames so no post-Cut traffic leaks out.
+        inner
+            .apply_speed_change(victim_key, 0, now + Duration::from_millis(20))
+            .unwrap();
+        let t = inner.targets.get(victim_key).unwrap();
+        assert!(t.shaper.queue_in.is_empty());
+        assert!(t.shaper.queue_out.is_empty());
+    }
+
+    #[test]
+    fn emergency_detach_does_not_deadlock_when_locks_are_held() {
+        let engine = Engine::new();
+        // Hold every engine mutex on the current thread to simulate a panic mid-operation.
+        let _l1 = engine.lifecycle_lock.lock();
+        let _l2 = engine.control_lock.lock();
+        let _l3 = engine.session.lock();
+        let _l4 = engine.inner.lock();
+        // Must return immediately without self-deadlocking.
+        engine.emergency_detach();
+    }
+
+    #[test]
+    fn detach_clears_identity_fields_and_reader_error_clears_targets() {
+        let engine = Engine::new();
+        {
+            let mut inner = engine.inner.lock();
+            *inner = seed_test_inner();
+            inner
+                .apply_speed_change("AA:BB:CC:DD:EE:07", 50, Instant::now())
+                .unwrap();
+        }
+        engine.detach();
+        let st = engine.status();
+        assert!(!st.running);
+        assert_eq!(st.self_ip, "0.0.0.0");
+        assert_eq!(st.self_mac, "00:00:00:00:00:00");
+        assert_eq!(st.gateway_ip, "0.0.0.0");
+        assert_eq!(st.gateway_mac, "00:00:00:00:00:00");
+        assert_eq!(st.host_count, 0);
+        assert_eq!(st.target_count, 0);
     }
 }
