@@ -5,6 +5,7 @@ use std::net::Ipv4Addr;
 pub type Mac = [u8; 6];
 
 pub const BROADCAST_MAC: Mac = [0xff; 6];
+pub const MDNS_MULTICAST_MAC: Mac = [0x01, 0x00, 0x5e, 0x00, 0x00, 0xfb];
 pub const ETHERTYPE_IPV4: u16 = 0x0800;
 pub const ETHERTYPE_ARP: u16 = 0x0806;
 
@@ -19,10 +20,16 @@ pub fn mac_to_string(m: &Mac) -> String {
 }
 
 pub fn parse_mac(s: &str) -> Option<Mac> {
-    let clean: String = s
-        .chars()
-        .filter(|c| c.is_ascii_hexdigit())
-        .collect::<String>();
+    let mut clean = String::with_capacity(12);
+    for c in s.chars() {
+        if c.is_ascii_hexdigit() {
+            clean.push(c);
+        } else if matches!(c, ':' | '-' | '.' | ' ' | '\t') {
+            continue;
+        } else {
+            return None;
+        }
+    }
     if clean.len() != 12 {
         return None;
     }
@@ -73,15 +80,18 @@ pub fn parse_eth(frame: &[u8]) -> Option<EthView> {
     src.copy_from_slice(&frame[6..12]);
     let ethertype = u16::from_be_bytes([frame[12], frame[13]]);
 
-    // 802.1Q VLAN tag: shift the L3 header by four bytes.
+    // Up to two 802.1Q / 802.1ad (QinQ) VLAN tags: shift L3 header by 4 bytes per tag.
     let mut off = 14;
     let mut et = ethertype;
-    if et == 0x8100 || et == 0x88a8 {
-        if frame.len() < 18 {
+    for _ in 0..2 {
+        if et != 0x8100 && et != 0x88a8 {
+            break;
+        }
+        if frame.len() < off + 4 {
             return None;
         }
-        et = u16::from_be_bytes([frame[16], frame[17]]);
-        off = 18;
+        et = u16::from_be_bytes([frame[off + 2], frame[off + 3]]);
+        off += 4;
     }
 
     Some(EthView {
@@ -511,8 +521,23 @@ pub fn tidy_hostname(raw: &str) -> String {
     first.trim().trim_end_matches('-').to_string()
 }
 
-/// Builds an mDNS query for `_services._dns-sd._udp.local` sent to 224.0.0.251.
-pub fn mdns_query(src_mac: Mac) -> Vec<u8> {
+/// Computes the directed broadcast IPv4 address for `(ip, prefix)`.
+pub fn subnet_broadcast(ip: Ipv4Addr, prefix: u8) -> Ipv4Addr {
+    let prefix = prefix.min(32);
+    if prefix == 32 {
+        return ip;
+    }
+    let mask = if prefix == 0 {
+        0u32
+    } else {
+        u32::MAX << (32 - prefix as u32)
+    };
+    Ipv4Addr::from((u32::from(ip) & mask) | !mask)
+}
+
+/// Builds an mDNS query for `_services._dns-sd._udp.local` sent to 224.0.0.251
+/// using the standard IPv4 multicast destination MAC and real adapter source IP.
+pub fn mdns_query(src_mac: Mac, src_ip: Ipv4Addr) -> Vec<u8> {
     let qname = [
         "_services".as_bytes(),
         "_dns-sd".as_bytes(),
@@ -537,8 +562,8 @@ pub fn mdns_query(src_mac: Mac) -> Vec<u8> {
 
     build_udp4(
         src_mac,
-        BROADCAST_MAC,
-        Ipv4Addr::UNSPECIFIED,
+        MDNS_MULTICAST_MAC,
+        src_ip,
         Ipv4Addr::new(224, 0, 0, 251),
         5353,
         5353,
@@ -546,8 +571,14 @@ pub fn mdns_query(src_mac: Mac) -> Vec<u8> {
     )
 }
 
-/// NetBIOS node status query (UDP/137) as used for Windows/Samba name discovery.
-pub fn netbios_query(src_mac: Mac, src_ip: Ipv4Addr, dst_ip: Ipv4Addr, name: &str) -> Vec<u8> {
+/// NetBIOS node status query (UDP/137) aimed at an explicit L2 destination MAC.
+pub fn netbios_query_to(
+    src_mac: Mac,
+    dst_mac: Mac,
+    src_ip: Ipv4Addr,
+    dst_ip: Ipv4Addr,
+    name: &str,
+) -> Vec<u8> {
     let mut payload = Vec::new();
     payload.extend_from_slice(&[0x82, 0x28]); // transaction id
     payload.extend_from_slice(&0u16.to_be_bytes()); // flags
@@ -570,7 +601,12 @@ pub fn netbios_query(src_mac: Mac, src_ip: Ipv4Addr, dst_ip: Ipv4Addr, name: &st
     payload.extend_from_slice(&0x0021u16.to_be_bytes()); // NBSTAT
     payload.extend_from_slice(&0x0001u16.to_be_bytes()); // IN
 
-    build_udp4(src_mac, BROADCAST_MAC, src_ip, dst_ip, 137, 137, &payload)
+    build_udp4(src_mac, dst_mac, src_ip, dst_ip, 137, 137, &payload)
+}
+
+/// NetBIOS node status query (UDP/137) using broadcast L2 destination.
+pub fn netbios_query(src_mac: Mac, src_ip: Ipv4Addr, dst_ip: Ipv4Addr, name: &str) -> Vec<u8> {
+    netbios_query_to(src_mac, BROADCAST_MAC, src_ip, dst_ip, name)
 }
 
 /// Ethernet + IPv4 + UDP with a computed checksum.
@@ -677,13 +713,62 @@ mod tests {
 
     #[test]
     fn udp_checksum_valid() {
-        let f = mdns_query([1, 2, 3, 4, 5, 6]);
+        let f = mdns_query([1, 2, 3, 4, 5, 6], Ipv4Addr::new(192, 168, 1, 2));
         let eth = parse_eth(&f).unwrap();
+        assert_eq!(eth.dst, MDNS_MULTICAST_MAC);
         let ip = parse_ipv4(&f[eth.payload_offset..]).unwrap();
+        assert_eq!(ip.src, Ipv4Addr::new(192, 168, 1, 2));
+        assert_eq!(ip.dst, Ipv4Addr::new(224, 0, 0, 251));
         assert_eq!(ip.proto, 17);
         let udp_off = eth.payload_offset + ip.header_len;
         let u = parse_udp(&f[udp_off..]).unwrap();
         assert_eq!(u.dst_port, 5353);
         assert!(parse_dns_qname(u.payload).unwrap().contains("_dns-sd"));
+    }
+
+    #[test]
+    fn parse_mac_rejects_garbage_characters() {
+        assert!(parse_mac("ZZ:AA:BB:CC:DD:EE:FF").is_none());
+        assert!(parse_mac("not-a-mac-123456").is_none());
+        assert_eq!(
+            parse_mac("aa-bb-cc-dd-ee-ff"),
+            Some([0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff])
+        );
+        assert_eq!(
+            parse_mac("aabb.ccdd.eeff"),
+            Some([0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff])
+        );
+    }
+
+    #[test]
+    fn parse_eth_handles_single_and_qinq_vlan() {
+        let mut frame = vec![0u8; 26];
+        frame[12..14].copy_from_slice(&0x88a8u16.to_be_bytes());
+        frame[16..18].copy_from_slice(&0x8100u16.to_be_bytes());
+        frame[20..22].copy_from_slice(&ETHERTYPE_IPV4.to_be_bytes());
+        let eth = parse_eth(&frame).unwrap();
+        assert_eq!(eth.ethertype, ETHERTYPE_IPV4);
+        assert_eq!(eth.payload_offset, 22);
+    }
+
+    #[test]
+    fn subnet_broadcast_and_netbios_target_mac() {
+        assert_eq!(
+            subnet_broadcast(Ipv4Addr::new(192, 168, 1, 42), 24),
+            Ipv4Addr::new(192, 168, 1, 255)
+        );
+        assert_eq!(
+            subnet_broadcast(Ipv4Addr::new(10, 0, 5, 1), 16),
+            Ipv4Addr::new(10, 0, 255, 255)
+        );
+        let dst_mac = [0x10, 0x20, 0x30, 0x40, 0x50, 0x60];
+        let nb = netbios_query_to(
+            [1, 2, 3, 4, 5, 6],
+            dst_mac,
+            Ipv4Addr::new(192, 168, 1, 2),
+            Ipv4Addr::new(192, 168, 1, 10),
+            "*",
+        );
+        assert_eq!(&nb[0..6], &dst_mac);
     }
 }

@@ -526,7 +526,7 @@ impl Engine {
             (inner.self_mac, inner.self_ip)
         };
 
-        let _ = cap.send(&net::mdns_query(self_mac));
+        let _ = cap.send(&net::mdns_query(self_mac, self_ip));
 
         // NetBIOS is per-host on a real LAN. Only subnets small enough to be a
         // home network are swept; a /16 would mean 65k UDP packets per round.

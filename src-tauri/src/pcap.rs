@@ -4,10 +4,26 @@
 //! without the Npcap SDK installed -- only the driver the user already has.
 
 use libloading::Library;
+use parking_lot::Mutex;
 use std::ffi::{c_char, c_int, c_uchar, c_uint, c_void, CStr};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 
 pub type PcapT = *mut c_void;
+
+/// Default kernel capture ring buffer size (2 MiB).
+const KERNEL_BUFFER_BYTES: c_int = 2 * 1024 * 1024;
+const MAX_FRAME_LEN: usize = 65_535;
+
+/// Candidate `(wpcap_path, optional_sibling_packet_dll)` pairs, Npcap first.
+pub(crate) const WPCAP_CANDIDATES: &[(&str, Option<&str>)] = &[
+    (
+        "C:\\Windows\\System32\\Npcap\\wpcap.dll",
+        Some("C:\\Windows\\System32\\Npcap\\Packet.dll"),
+    ),
+    ("C:\\Windows\\System32\\wpcap.dll", None),
+    ("wpcap.dll", None),
+];
 
 #[repr(C)]
 pub struct Timeval {
@@ -49,6 +65,36 @@ pub struct PcapStat {
     pub ps_netdrop: c_uint,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NextFrame {
+    Packet(Vec<u8>),
+    Timeout,
+    Closed,
+    Error(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum NextStatus {
+    Timeout,
+    Closed,
+    Error(String),
+}
+
+pub(crate) fn classify_next_rc(rc: c_int, closing: bool, err: &str) -> NextStatus {
+    if rc == 0 {
+        return NextStatus::Timeout;
+    }
+    if closing || rc == -2 {
+        return NextStatus::Closed;
+    }
+    let msg = err.trim();
+    if msg.is_empty() {
+        NextStatus::Error(format!("capture read failed (rc={rc})"))
+    } else {
+        NextStatus::Error(msg.to_string())
+    }
+}
+
 type FnFindAllDevs = unsafe extern "C" fn(*mut *mut PcapIf, *mut c_char) -> c_int;
 type FnFreeAllDevs = unsafe extern "C" fn(*mut PcapIf);
 type FnOpenLive = unsafe extern "C" fn(*const c_char, c_int, c_int, c_int, *mut c_char) -> PcapT;
@@ -61,8 +107,12 @@ type FnCompile = unsafe extern "C" fn(PcapT, *mut BpfProgram, *const c_char, c_i
 type FnSetFilter = unsafe extern "C" fn(PcapT, *mut BpfProgram) -> c_int;
 type FnFreeCode = unsafe extern "C" fn(*mut BpfProgram);
 type FnStats = unsafe extern "C" fn(PcapT, *mut PcapStat) -> c_int;
+type FnSetBuff = unsafe extern "C" fn(PcapT, c_int) -> c_int;
+type FnBreakLoop = unsafe extern "C" fn(PcapT);
+
 /// Resolved entry points. Kept alive for the process lifetime.
 pub struct PcapApi {
+    _packet_lib: Option<Library>,
     _lib: Library,
     findalldevs: FnFindAllDevs,
     freealldevs: FnFreeAllDevs,
@@ -76,6 +126,8 @@ pub struct PcapApi {
     setfilter: FnSetFilter,
     freecode: FnFreeCode,
     stats: Option<FnStats>,
+    setbuff: Option<FnSetBuff>,
+    breakloop: Option<FnBreakLoop>,
 }
 
 unsafe impl Send for PcapApi {}
@@ -88,16 +140,9 @@ pub struct DeviceInfo {
 
 impl PcapApi {
     fn load() -> Result<PcapApi, String> {
-        // Npcap installs into System32; the SDK dir is tried as a fallback.
-        let candidates = [
-            "wpcap.dll",
-            "C:\\Windows\\System32\\Npcap\\wpcap.dll",
-            "C:\\Windows\\System32\\wpcap.dll",
-        ];
-
         let mut last_err = String::new();
-        for path in candidates {
-            match unsafe { Self::load_from(path) } {
+        for &(path, packet_path) in WPCAP_CANDIDATES {
+            match unsafe { Self::load_from(path, packet_path) } {
                 Ok(api) => return Ok(api),
                 Err(e) => last_err = e,
             }
@@ -107,7 +152,10 @@ impl PcapApi {
         ))
     }
 
-    unsafe fn load_from(path: &str) -> Result<PcapApi, String> {
+    unsafe fn load_from(path: &str, packet_path: Option<&str>) -> Result<PcapApi, String> {
+        // Pre-load sibling Packet.dll from Npcap directory so wpcap.dll resolves
+        // its dependency cleanly even when Npcap is installed without WinPcap-compat mode.
+        let packet_lib = packet_path.and_then(|p| Library::new(p).ok());
         let lib = Library::new(path).map_err(|e| format!("LoadLibrary({path}): {e}"))?;
 
         macro_rules! grab {
@@ -130,8 +178,11 @@ impl PcapApi {
         let setfilter = grab!(b"pcap_setfilter\0", FnSetFilter);
         let freecode = grab!(b"pcap_freecode\0", FnFreeCode);
         let stats = lib.get::<FnStats>(b"pcap_stats\0").ok().map(|s| *s);
+        let setbuff = lib.get::<FnSetBuff>(b"pcap_setbuff\0").ok().map(|s| *s);
+        let breakloop = lib.get::<FnBreakLoop>(b"pcap_breakloop\0").ok().map(|s| *s);
 
         Ok(PcapApi {
+            _packet_lib: packet_lib,
             _lib: lib,
             findalldevs,
             freealldevs,
@@ -145,6 +196,8 @@ impl PcapApi {
             setfilter,
             freecode,
             stats,
+            setbuff,
+            breakloop,
         })
     }
 
@@ -155,7 +208,9 @@ impl PcapApi {
 
         let rc = unsafe { (self.findalldevs)(&mut head, errbuf.as_mut_ptr()) };
         if rc != 0 {
-            let msg = unsafe { CStr::from_ptr(errbuf.as_ptr()) }.to_string_lossy().into_owned();
+            let msg = unsafe { CStr::from_ptr(errbuf.as_ptr()) }
+                .to_string_lossy()
+                .into_owned();
             return Err(format!("pcap_findalldevs failed: {msg}"));
         }
 
@@ -166,12 +221,16 @@ impl PcapApi {
             let name = if d.name.is_null() {
                 String::new()
             } else {
-                unsafe { CStr::from_ptr(d.name) }.to_string_lossy().into_owned()
+                unsafe { CStr::from_ptr(d.name) }
+                    .to_string_lossy()
+                    .into_owned()
             };
             let description = if d.description.is_null() {
                 String::new()
             } else {
-                unsafe { CStr::from_ptr(d.description) }.to_string_lossy().into_owned()
+                unsafe { CStr::from_ptr(d.description) }
+                    .to_string_lossy()
+                    .into_owned()
             };
             out.push(DeviceInfo { name, description });
             cur = d.next;
@@ -203,51 +262,118 @@ impl PcapApi {
             )
         };
         if handle.is_null() {
-            let msg = unsafe { CStr::from_ptr(errbuf.as_ptr()) }.to_string_lossy().into_owned();
+            let msg = unsafe { CStr::from_ptr(errbuf.as_ptr()) }
+                .to_string_lossy()
+                .into_owned();
             return Err(format!(
                 "pcap_open_live({device}) failed: {msg}. Nephilim needs Administrator and an active adapter."
             ));
         }
 
-        Ok(Capture { api: self, handle })
+        // Best-effort 2 MiB kernel ring buffer so heavy forwarding drops fewer packets.
+        if let Some(setbuff) = self.setbuff {
+            let _ = unsafe { setbuff(handle, KERNEL_BUFFER_BYTES) };
+        }
+
+        Ok(Capture {
+            api: self,
+            handle,
+            op_lock: Mutex::new(()),
+            closing: AtomicBool::new(false),
+        })
     }
 }
 
-/// Sendable wrapper around a live capture handle.
+/// Thread-safe wrapper around a live capture handle.
+///
+/// `pcap_next_ex` is driven exclusively by the single reader thread; `send`,
+/// `stats`, and filter calls are serialized by `op_lock` so concurrent senders
+/// (poisoner, scanner, pacer, restore) never race inside `wpcap.dll`.
 pub struct Capture {
     api: &'static PcapApi,
     handle: PcapT,
+    op_lock: Mutex<()>,
+    closing: AtomicBool,
 }
 
 unsafe impl Send for Capture {}
 unsafe impl Sync for Capture {}
 
 impl Capture {
+    fn last_error(&self) -> String {
+        let ptr = unsafe { (self.api.geterr)(self.handle) };
+        if ptr.is_null() {
+            return String::new();
+        }
+        unsafe { CStr::from_ptr(ptr) }
+            .to_string_lossy()
+            .into_owned()
+    }
+
     pub fn datalink(&self) -> i32 {
+        let _g = self.op_lock.lock();
         unsafe { (self.api.datalink)(self.handle) }
     }
 
-    /// Next frame, or `None` on timeout / end-of-capture.
-    pub fn next(&self) -> Option<Vec<u8>> {
+    /// Signals `pcap_breakloop` so a blocked reader thread wakes up immediately.
+    pub fn mark_closing(&self) {
+        self.closing.store(true, Ordering::SeqCst);
+        if let Some(breakloop) = self.api.breakloop {
+            unsafe { breakloop(self.handle) };
+        }
+    }
+
+    /// Reads the next frame, distinguishing normal read timeouts from fatal driver errors.
+    pub fn next_frame(&self) -> NextFrame {
+        if self.closing.load(Ordering::SeqCst) {
+            return NextFrame::Closed;
+        }
         let mut hdr: *mut PcapPkthdr = std::ptr::null_mut();
         let mut data: *const c_uchar = std::ptr::null();
 
         let rc = unsafe { (self.api.next_ex)(self.handle, &mut hdr, &mut data) };
-        if rc != 1 || hdr.is_null() || data.is_null() {
-            return None;
+        if rc == 1 {
+            if hdr.is_null() || data.is_null() {
+                return NextFrame::Timeout;
+            }
+            let h = unsafe { &*hdr };
+            let len = h.caplen as usize;
+            if len == 0 || len > MAX_FRAME_LEN {
+                return NextFrame::Timeout;
+            }
+            let bytes = unsafe { std::slice::from_raw_parts(data, len) }.to_vec();
+            return NextFrame::Packet(bytes);
         }
-        let h = unsafe { &*hdr };
-        let len = h.caplen as usize;
-        if len == 0 {
-            return None;
+
+        let err = if rc < 0 && rc != -2 {
+            self.last_error()
+        } else {
+            String::new()
+        };
+        match classify_next_rc(rc, self.closing.load(Ordering::SeqCst), &err) {
+            NextStatus::Timeout => NextFrame::Timeout,
+            NextStatus::Closed => NextFrame::Closed,
+            NextStatus::Error(msg) => NextFrame::Error(msg),
         }
-        Some(unsafe { std::slice::from_raw_parts(data, len) }.to_vec())
+    }
+
+    /// Compatibility wrapper returning `Some(frame)` only for captured packets.
+    #[allow(dead_code)]
+    pub fn next(&self) -> Option<Vec<u8>> {
+        match self.next_frame() {
+            NextFrame::Packet(f) => Some(f),
+            _ => None,
+        }
     }
 
     pub fn send(&self, frame: &[u8]) -> Result<(), String> {
         if frame.is_empty() {
             return Ok(());
         }
+        if frame.len() > MAX_FRAME_LEN {
+            return Err(format!("frame too large ({} bytes)", frame.len()));
+        }
+        let _g = self.op_lock.lock();
         let rc = unsafe {
             (self.api.send_packet)(
                 self.handle,
@@ -256,47 +382,36 @@ impl Capture {
             )
         };
         if rc != 0 {
-            let msg = unsafe { CStr::from_ptr((self.api.geterr)(self.handle)) }
-                .to_string_lossy()
-                .into_owned();
+            let msg = self.last_error();
             return Err(format!("pcap_sendpacket: {msg}"));
         }
         Ok(())
     }
 
     pub fn install_filter(&self, expr: &str) -> Result<(), String> {
-        // A failed filter is not fatal: capturing unfiltered still works.
         self.try_filter(expr)
     }
 
     /// Compiles a filter and reports whether the adapter can apply it.
-    ///
-    /// The bindings target whatever driver is installed. Npcap supports BPF on
-    /// Wi-Fi; WinPcap 4.1 predates Native Wi-Fi and its `npf` driver rejects
-    /// filters on those adapters, after which it hands up no traffic at all.
-    /// Callers use this at attach time to drop to unfiltered capture instead of
-    /// silently showing an empty device list.
     pub fn try_filter(&self, expr: &str) -> Result<(), String> {
+        let _g = self.op_lock.lock();
         let mut prog = BpfProgram {
             bf_len: 0,
             bf_insns: std::ptr::null_mut(),
         };
         let cekpr = std::ffi::CString::new(expr).map_err(|e| e.to_string())?;
 
-        let rc = unsafe { (self.api.compile)(self.handle, &mut prog, cekpr.as_ptr(), 1, 0xFFFF_FFFF) };
+        let rc =
+            unsafe { (self.api.compile)(self.handle, &mut prog, cekpr.as_ptr(), 1, 0xFFFF_FFFF) };
         if rc != 0 {
-            let msg = unsafe { CStr::from_ptr((self.api.geterr)(self.handle)) }
-                .to_string_lossy()
-                .into_owned();
+            let msg = self.last_error();
             return Err(format!("pcap_compile: {msg}"));
         }
 
         let rc = unsafe { (self.api.setfilter)(self.handle, &mut prog) };
         unsafe { (self.api.freecode)(&mut prog) };
         if rc != 0 {
-            let msg = unsafe { CStr::from_ptr((self.api.geterr)(self.handle)) }
-                .to_string_lossy()
-                .into_owned();
+            let msg = self.last_error();
             return Err(format!("pcap_setfilter: {msg}"));
         }
         Ok(())
@@ -304,6 +419,7 @@ impl Capture {
 
     pub fn stats(&self) -> Option<PcapStat> {
         let f = self.api.stats?;
+        let _g = self.op_lock.lock();
         let mut st = PcapStat::default();
         let rc = unsafe { f(self.handle, &mut st) };
         if rc == 0 {
@@ -333,3 +449,35 @@ pub fn api() -> Result<&'static PcapApi, String> {
 
 /// Datalink types we understand.
 pub const DLT_EN10MB: i32 = 1;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classify_next_rc_distinguishes_timeout_eof_and_error() {
+        assert_eq!(classify_next_rc(0, false, ""), NextStatus::Timeout);
+        assert_eq!(classify_next_rc(-2, true, ""), NextStatus::Closed);
+        assert_eq!(
+            classify_next_rc(-1, false, "interface down"),
+            NextStatus::Error("interface down".into())
+        );
+        assert_eq!(
+            classify_next_rc(-1, false, ""),
+            NextStatus::Error("capture read failed (rc=-1)".into())
+        );
+    }
+
+    #[test]
+    fn dll_candidates_prefer_npcap_before_bare_wpcap() {
+        let npcap_idx = WPCAP_CANDIDATES
+            .iter()
+            .position(|(p, _)| p.contains("Npcap"))
+            .expect("Npcap path must be listed");
+        let bare_idx = WPCAP_CANDIDATES
+            .iter()
+            .position(|(p, _)| *p == "wpcap.dll")
+            .expect("bare wpcap.dll fallback must be listed");
+        assert!(npcap_idx < bare_idx);
+    }
+}
